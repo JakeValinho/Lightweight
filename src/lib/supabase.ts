@@ -3,13 +3,17 @@ import { createClient } from "@supabase/supabase-js";
 const url = import.meta.env.VITE_SUPABASE_URL;
 const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-if (!url || !anonKey) {
-  throw new Error(
-    "Missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY — copy .env.example to .env and fill it in.",
-  );
-}
+/**
+ * True once .env has real Supabase credentials. When false the app renders
+ * a setup screen instead of crashing — never throw at module load, it
+ * blanks the whole page before React can render anything.
+ */
+export const isSupabaseConfigured = Boolean(url && anonKey);
 
-export const supabase = createClient(url, anonKey);
+export const supabase = createClient(
+  url || "https://placeholder.supabase.co",
+  anonKey || "placeholder-anon-key",
+);
 
 /** Call a Supabase Edge Function with the current session's JWT. */
 export async function callFunction<T>(name: string, body: Record<string, unknown>): Promise<T> {

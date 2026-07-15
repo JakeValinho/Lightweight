@@ -23,6 +23,7 @@ import {
   type Group,
 } from "../lib/types";
 import { relTime } from "../lib/time";
+import { guessEmailType } from "../lib/people";
 import { ReauthError, syncActivity } from "../lib/google-sync";
 import { useAuth } from "../hooks/useAuth";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner } from "../components/ui";
@@ -605,11 +606,15 @@ function AddContactModal({
       return;
     }
     setBusy(true);
+    const email = form.email.trim().toLowerCase() || null;
+    const emailKind = email ? guessEmailType(email) : null;
     const { error: err } = await supabase.from("contacts").insert({
       user_id: session.user.id,
       first_name: form.first_name || null,
       last_name: form.last_name || null,
-      email: form.email.trim().toLowerCase() || null,
+      email,
+      email_work: emailKind === "work" ? email : null,
+      email_personal: emailKind === "personal" ? email : null,
       company: form.company || null,
       title: form.title || null,
       city: form.city || null,

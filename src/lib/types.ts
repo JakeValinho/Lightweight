@@ -39,6 +39,10 @@ export interface Contact {
   last_name: string | null;
   email: string | null;
   phone: string | null;
+  email_work: string | null;
+  email_personal: string | null;
+  phone_work: string | null;
+  phone_personal: string | null;
   company: string | null;
   title: string | null;
   city: string | null;

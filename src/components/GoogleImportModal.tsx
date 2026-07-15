@@ -1,16 +1,30 @@
 import { useState } from "react";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../hooks/useAuth";
+import { guessEmailType, guessNameFromEmail } from "../lib/people";
 import type { Bin } from "../lib/types";
 import { Button, Field, Modal, Select } from "./ui";
 
 interface Person {
   names?: { givenName?: string; familyName?: string }[];
-  emailAddresses?: { value?: string }[];
+  emailAddresses?: { value?: string; type?: string }[];
   organizations?: { name?: string; title?: string }[];
   addresses?: { city?: string; country?: string }[];
-  phoneNumbers?: { value?: string }[];
+  phoneNumbers?: { value?: string; type?: string }[];
   urls?: { value?: string }[];
+}
+
+/** Google's label if present ("work"/"home"), else guess by domain. */
+function classifyEmail(value: string, googleType?: string): "work" | "personal" {
+  const t = (googleType ?? "").toLowerCase();
+  if (t === "work") return "work";
+  if (t === "home") return "personal";
+  return guessEmailType(value);
+}
+
+function classifyPhone(googleType?: string): "work" | "personal" {
+  const t = (googleType ?? "").toLowerCase();
+  return t === "work" ? "work" : "personal";
 }
 
 export default function GoogleImportModal({
@@ -74,14 +88,42 @@ export default function GoogleImportModal({
 
       for (const p of people) {
         const email = p.emailAddresses?.[0]?.value?.toLowerCase();
-        const firstName = p.names?.[0]?.givenName ?? null;
-        const lastName = p.names?.[0]?.familyName ?? null;
+        let firstName = p.names?.[0]?.givenName ?? null;
+        let lastName = p.names?.[0]?.familyName ?? null;
+        if (!firstName && !lastName && email) {
+          // no saved name — try inferring from first.last@…
+          const guess = guessNameFromEmail(email);
+          if (guess) {
+            firstName = guess.first;
+            lastName = guess.last;
+          }
+        }
         if (!email && !firstName && !lastName) continue;
         if (email && (existingEmails.has(email) || seen.has(email))) {
           skipped++;
           continue;
         }
         if (email) seen.add(email);
+
+        // Sort every email/phone into work vs personal buckets
+        let emailWork: string | null = null;
+        let emailPersonal: string | null = null;
+        for (const e of p.emailAddresses ?? []) {
+          const v = e.value?.toLowerCase();
+          if (!v) continue;
+          const kind = classifyEmail(v, e.type);
+          if (kind === "work" && !emailWork) emailWork = v;
+          if (kind === "personal" && !emailPersonal) emailPersonal = v;
+        }
+        let phoneWork: string | null = null;
+        let phonePersonal: string | null = null;
+        for (const ph of p.phoneNumbers ?? []) {
+          if (!ph.value) continue;
+          const kind = classifyPhone(ph.type);
+          if (kind === "work" && !phoneWork) phoneWork = ph.value;
+          if (kind === "personal" && !phonePersonal) phonePersonal = ph.value;
+        }
+
         toInsert.push({
           user_id: userId,
           source: "google",
@@ -89,7 +131,11 @@ export default function GoogleImportModal({
           first_name: firstName,
           last_name: lastName,
           email: email ?? null,
+          email_work: emailWork,
+          email_personal: emailPersonal,
           phone: p.phoneNumbers?.[0]?.value ?? null,
+          phone_work: phoneWork,
+          phone_personal: phonePersonal,
           company: p.organizations?.[0]?.name ?? null,
           title: p.organizations?.[0]?.title ?? null,
           city: p.addresses?.[0]?.city ?? null,

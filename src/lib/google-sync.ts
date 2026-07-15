@@ -17,9 +17,16 @@ export class ReauthError extends Error {
   }
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function gfetch(token: string, url: string): Promise<any> {
+async function gfetch(token: string, url: string, attempt = 0): Promise<any> {
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 429 && attempt < 3) {
+    // rate-limited on big scans — back off and retry
+    await sleep(1500 * (attempt + 1));
+    return gfetch(token, url, attempt + 1);
+  }
   if (res.status === 401 || res.status === 403) throw new ReauthError();
   if (!res.ok) throw new Error(`Google API error (${res.status})`);
   return res.json();
@@ -122,17 +129,22 @@ async function listMessageIds(token: string, q: string, max: number): Promise<st
 export async function scanGmail(
   token: string,
   selfEmail: string,
-  opts: { sentMax?: number; inboxMax?: number } = {},
+  opts: { sentMax?: number; inboxMax?: number; after?: Date | null } = {},
   onProgress?: (p: ScanProgress) => void,
 ): Promise<Map<string, GmailPerson>> {
-  const { sentMax = 300, inboxMax = 300 } = opts;
+  const { sentMax = 300, inboxMax = 300, after = null } = opts;
   const self = selfEmail.toLowerCase();
 
+  // Gmail search takes dates as YYYY/M/D
+  const afterQ = after
+    ? ` after:${after.getFullYear()}/${after.getMonth() + 1}/${after.getDate()}`
+    : "";
+
   const [sentIds, inboxIds] = await Promise.all([
-    listMessageIds(token, "in:sent", sentMax),
+    listMessageIds(token, `in:sent${afterQ}`, sentMax),
     listMessageIds(
       token,
-      "in:inbox -category:promotions -category:social -category:updates -category:forums",
+      `in:inbox -category:promotions -category:social -category:updates -category:forums${afterQ}`,
       inboxMax,
     ),
   ]);

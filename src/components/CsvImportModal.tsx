@@ -3,6 +3,7 @@ import Papa from "papaparse";
 import { Upload } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { CONTACT_FIELDS, guessMapping, type ColumnTarget } from "../lib/csv";
+import { guessEmailType } from "../lib/people";
 import type { Bin } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { Button, Field, Modal, Select } from "./ui";
@@ -81,6 +82,12 @@ export default function CsvImportModal({
           }
         }
         const email = (contact.email as string | undefined)?.toLowerCase();
+        // If no explicit work/personal column was mapped, bucket the primary by domain
+        if (email) {
+          const kind = guessEmailType(email);
+          if (kind === "work" && !contact.email_work) contact.email_work = email;
+          if (kind === "personal" && !contact.email_personal) contact.email_personal = email;
+        }
         const hasAnything =
           contact.first_name || contact.last_name || email || contact.company;
         if (!hasAnything) continue;

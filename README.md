@@ -171,6 +171,7 @@ a LinkedIn profile into `contacts` from a content script — with no backend cha
 
 | Symptom | Fix |
 |---|---|
+| Blank screen / “connect Supabase” screen on start | `.env` is missing or empty — copy `.env.example` to `.env`, fill in the two values, restart `npm run dev` (Vite reads .env only on startup). |
 | “Gmail is not connected” when sending | Sign out/in again (Settings → Reconnect Google) — the consent screen must show and grant offline access. |
 | Sends fail after ~a week in dev | Testing-mode refresh tokens expire — publish the Google OAuth app. |
 | Google import says session expired | The short-lived Google token is gone; reconnect Google and retry. |
