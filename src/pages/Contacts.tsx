@@ -1,0 +1,673 @@
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  ArrowUpDown,
+  GitMerge,
+  Inbox,
+  Mail,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+import { supabase } from "../lib/supabase";
+import {
+  contactName,
+  lastInteraction,
+  type Bin,
+  type Contact,
+  type ContactGroup,
+  type Group,
+} from "../lib/types";
+import { relTime } from "../lib/time";
+import { ReauthError, syncActivity } from "../lib/google-sync";
+import { useAuth } from "../hooks/useAuth";
+import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner } from "../components/ui";
+import CsvImportModal from "../components/CsvImportModal";
+import GoogleImportModal from "../components/GoogleImportModal";
+import GmailScanModal from "../components/GmailScanModal";
+import MergeModal from "../components/MergeModal";
+import ComposeModal from "../components/ComposeModal";
+
+type SortKey = "name" | "company" | "city" | "last_spoke";
+
+export default function Contacts() {
+  const { session, signInWithGoogle } = useAuth();
+  const navigate = useNavigate();
+
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [bins, setBins] = useState<Bin[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [memberships, setMemberships] = useState<ContactGroup[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [q, setQ] = useState("");
+  const [company, setCompany] = useState("");
+  const [city, setCity] = useState("");
+  const [binId, setBinId] = useState("");
+  const [groupId, setGroupId] = useState("");
+  const [sortKey, setSortKey] = useState<SortKey>("name");
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleteMode, setDeleteMode] = useState(false);
+  const [showCsv, setShowCsv] = useState(false);
+  const [showGoogle, setShowGoogle] = useState(false);
+  const [showGmailScan, setShowGmailScan] = useState(false);
+  const [showMerge, setShowMerge] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [composeFor, setComposeFor] = useState<Contact | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncNeedsReauth, setSyncNeedsReauth] = useState(false);
+
+  async function load() {
+    const [c, b, g, m] = await Promise.all([
+      supabase.from("contacts").select("*").order("created_at", { ascending: false }),
+      supabase.from("bins").select("*").order("created_at"),
+      supabase.from("groups").select("*").order("created_at"),
+      supabase.from("contact_groups").select("*"),
+    ]);
+    setContacts((c.data as Contact[]) ?? []);
+    setBins((b.data as Bin[]) ?? []);
+    setGroups((g.data as Group[]) ?? []);
+    setMemberships((m.data as ContactGroup[]) ?? []);
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function runActivitySync() {
+    if (!session) return;
+    setSyncBusy(true);
+    setSyncMsg("Syncing Gmail & Calendar…");
+    setSyncNeedsReauth(false);
+    try {
+      const res = await syncActivity(session, contacts, (p) =>
+        setSyncMsg(`Reading mail… ${p.done}/${p.total}`),
+      );
+      setSyncMsg(
+        `Updated ${res.emailsUpdated} email date${res.emailsUpdated === 1 ? "" : "s"}, ${res.meetingsUpdated} meeting date${res.meetingsUpdated === 1 ? "" : "s"}.`,
+      );
+      await load();
+    } catch (e) {
+      if (e instanceof ReauthError) {
+        setSyncNeedsReauth(true);
+        setSyncMsg(null);
+      } else {
+        setSyncMsg(e instanceof Error ? e.message : "Sync failed");
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  const companies = useMemo(
+    () => [...new Set(contacts.map((c) => c.company).filter(Boolean))].sort() as string[],
+    [contacts],
+  );
+  const cities = useMemo(
+    () => [...new Set(contacts.map((c) => c.city).filter(Boolean))].sort() as string[],
+    [contacts],
+  );
+
+  const groupMembers = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const m of memberships) {
+      if (!map.has(m.group_id)) map.set(m.group_id, new Set());
+      map.get(m.group_id)!.add(m.contact_id);
+    }
+    return map;
+  }, [memberships]);
+
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const list = contacts.filter((c) => {
+      if (needle) {
+        const hay = [c.first_name, c.last_name, c.email, c.company, c.title, c.city]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      if (company && c.company !== company) return false;
+      if (city && c.city !== city) return false;
+      if (binId && c.bin_id !== binId) return false;
+      if (groupId && !groupMembers.get(groupId)?.has(c.id)) return false;
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortKey === "last_spoke") {
+        // "never" counts as the oldest possible conversation, not missing data
+        const av = lastInteraction(a) ?? "0000";
+        const bv = lastInteraction(b) ?? "0000";
+        return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+      }
+      let av: string, bv: string;
+      if (sortKey === "name") {
+        av = contactName(a).toLowerCase();
+        bv = contactName(b).toLowerCase();
+      } else {
+        av = (a[sortKey] ?? "").toLowerCase();
+        bv = (b[sortKey] ?? "").toLowerCase();
+      }
+      if (!av && bv) return 1;
+      if (av && !bv) return -1;
+      return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+    });
+  }, [contacts, q, company, city, binId, groupId, groupMembers, sortKey, sortAsc]);
+
+  function toggleSort(key: SortKey) {
+    if (sortKey === key) setSortAsc(!sortAsc);
+    else {
+      setSortKey(key);
+      setSortAsc(true);
+    }
+  }
+
+  function toggleSelect(id: string) {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelected(next);
+  }
+
+  const allVisibleSelected = filtered.length > 0 && filtered.every((c) => selected.has(c.id));
+
+  async function bulkAssignBin(newBinId: string) {
+    setBulkBusy(true);
+    await supabase
+      .from("contacts")
+      .update({ bin_id: newBinId || null })
+      .in("id", [...selected]);
+    setSelected(new Set());
+    await load();
+    setBulkBusy(false);
+  }
+
+  async function bulkAddToGroup(gid: string) {
+    if (!gid || !session) return;
+    setBulkBusy(true);
+    const rows = [...selected].map((cid) => ({
+      contact_id: cid,
+      group_id: gid,
+      user_id: session.user.id,
+    }));
+    await supabase.from("contact_groups").upsert(rows, { onConflict: "contact_id,group_id" });
+    setSelected(new Set());
+    await load();
+    setBulkBusy(false);
+  }
+
+  async function bulkDelete() {
+    if (!confirm(`Delete ${selected.size} contact(s)? This can't be undone.`)) return;
+    setBulkBusy(true);
+    await supabase.from("contacts").delete().in("id", [...selected]);
+    setSelected(new Set());
+    await load();
+    setBulkBusy(false);
+  }
+
+  async function deleteOne(id: string) {
+    // delete mode: instant, optimistic
+    setContacts((cs) => cs.filter((c) => c.id !== id));
+    await supabase.from("contacts").delete().eq("id", id);
+  }
+
+  const binById = useMemo(() => new Map(bins.map((b) => [b.id, b])), [bins]);
+
+  if (loading) return <Spinner label="Loading contacts…" />;
+
+  return (
+    <div>
+      <PageHeader
+        title="Contacts"
+        subtitle={`${contacts.length} people in your network`}
+        actions={
+          <>
+            <Button
+              variant="ghost"
+              title="Sync last-emailed and last-meeting dates from Gmail & Calendar"
+              onClick={() => void runActivitySync()}
+              busy={syncBusy}
+            >
+              <RefreshCw className="h-4 w-4" /> Sync activity
+            </Button>
+            <Button variant="secondary" onClick={() => setShowGmailScan(true)}>
+              <Inbox className="h-4 w-4" /> Scan Gmail
+            </Button>
+            <Button variant="secondary" onClick={() => setShowGoogle(true)}>
+              <Users className="h-4 w-4" /> Google
+            </Button>
+            <Button variant="secondary" onClick={() => setShowCsv(true)}>
+              <Upload className="h-4 w-4" /> CSV
+            </Button>
+            <Button variant="secondary" onClick={() => setShowMerge(true)}>
+              <GitMerge className="h-4 w-4" /> Merge
+            </Button>
+            <Button
+              variant={deleteMode ? "danger" : "secondary"}
+              onClick={() => setDeleteMode(!deleteMode)}
+              title="Toggle delete mode"
+            >
+              <Trash2 className="h-4 w-4" /> {deleteMode ? "Exit" : "Delete"}
+            </Button>
+            <Button onClick={() => setShowAdd(true)}>
+              <Plus className="h-4 w-4" /> Add contact
+            </Button>
+          </>
+        }
+      />
+
+      {(syncMsg || syncNeedsReauth) && (
+        <div className="mb-3 flex items-center gap-3 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+          {syncNeedsReauth ? (
+            <>
+              <span>
+                Reading Gmail/Calendar needs a fresh Google sign-in with the new permissions.
+              </span>
+              <Button variant="secondary" onClick={() => void signInWithGoogle()}>
+                Reconnect Google
+              </Button>
+            </>
+          ) : (
+            <>
+              <span>{syncMsg}</span>
+              {!syncBusy && (
+                <button className="text-blue-400 hover:text-blue-700" onClick={() => setSyncMsg(null)}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {deleteMode && (
+        <div className="mb-3 flex items-center justify-between rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+          <span>
+            <span className="font-semibold">Delete mode</span> — click the trash on any row to
+            remove it instantly. Row clicks won't open contacts while this is on.
+          </span>
+          <Button variant="secondary" onClick={() => setDeleteMode(false)}>
+            Done
+          </Button>
+        </div>
+      )}
+
+      {/* Filters */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
+          <Input
+            className="w-56 pl-8"
+            placeholder="Search…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </div>
+        <Select className="w-40" value={company} onChange={(e) => setCompany(e.target.value)}>
+          <option value="">All companies</option>
+          {companies.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </Select>
+        <Select className="w-36" value={city} onChange={(e) => setCity(e.target.value)}>
+          <option value="">All cities</option>
+          {cities.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </Select>
+        <Select className="w-40" value={binId} onChange={(e) => setBinId(e.target.value)}>
+          <option value="">All bins</option>
+          {bins.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.name}
+            </option>
+          ))}
+        </Select>
+        <Select className="w-40" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+          <option value="">All groups</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </Select>
+      </div>
+
+      {/* Bulk action bar */}
+      {selected.size > 0 && !deleteMode && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm">
+          <span className="font-medium text-blue-900">{selected.size} selected</span>
+          <Select
+            className="w-44"
+            defaultValue=""
+            disabled={bulkBusy}
+            onChange={(e) => {
+              void bulkAssignBin(e.target.value);
+              e.target.value = "";
+            }}
+          >
+            <option value="" disabled>
+              Move to bin…
+            </option>
+            <option value="">(remove from bin)</option>
+            {bins.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </Select>
+          <Select
+            className="w-44"
+            defaultValue=""
+            disabled={bulkBusy}
+            onChange={(e) => {
+              void bulkAddToGroup(e.target.value);
+              e.target.value = "";
+            }}
+          >
+            <option value="" disabled>
+              Add to group…
+            </option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </Select>
+          <Button variant="danger" onClick={() => void bulkDelete()} busy={bulkBusy}>
+            Delete
+          </Button>
+          <Button variant="ghost" onClick={() => setSelected(new Set())}>
+            Clear
+          </Button>
+        </div>
+      )}
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          title={contacts.length === 0 ? "No contacts yet" : "Nothing matches those filters"}
+          hint={
+            contacts.length === 0
+              ? "Scan your Gmail for people you actually talk to, import a CSV or Google Contacts, or add someone manually."
+              : undefined
+          }
+          action={
+            contacts.length === 0 ? (
+              <Button onClick={() => setShowGmailScan(true)}>
+                <Inbox className="h-4 w-4" /> Scan Gmail
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <Card>
+          <table className="w-full text-sm">
+            <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="w-8 px-3 py-2.5">
+                  {!deleteMode && (
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={() =>
+                        setSelected(
+                          allVisibleSelected ? new Set() : new Set(filtered.map((c) => c.id)),
+                        )
+                      }
+                    />
+                  )}
+                </th>
+                {(
+                  [
+                    ["name", "Name"],
+                    ["company", "Company"],
+                    ["city", "City"],
+                  ] as [SortKey, string][]
+                ).map(([key, label]) => (
+                  <th key={key} className="px-3 py-2.5">
+                    <button
+                      className="inline-flex items-center gap-1 hover:text-slate-800"
+                      onClick={() => toggleSort(key)}
+                    >
+                      {label} <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                ))}
+                <th className="px-3 py-2.5">Bin</th>
+                <th className="px-3 py-2.5">
+                  <button
+                    className="inline-flex items-center gap-1 hover:text-slate-800"
+                    title="Most recent of: email either direction, meeting, or app send. Ascending = longest-quiet first."
+                    onClick={() => toggleSort("last_spoke")}
+                  >
+                    Last spoke <ArrowUpDown className="h-3 w-3" />
+                  </button>
+                </th>
+                <th className="w-10 px-3 py-2.5" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filtered.map((c) => (
+                <tr
+                  key={c.id}
+                  className={
+                    deleteMode
+                      ? "hover:bg-red-50/60"
+                      : "cursor-pointer hover:bg-blue-50/50"
+                  }
+                  onClick={() => !deleteMode && navigate(`/contacts/${c.id}`)}
+                >
+                  <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                    {!deleteMode && (
+                      <input
+                        type="checkbox"
+                        checked={selected.has(c.id)}
+                        onChange={() => toggleSelect(c.id)}
+                      />
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    <div className="font-medium text-slate-800">{contactName(c)}</div>
+                    <div className="text-xs text-slate-400">{c.title ?? c.email ?? ""}</div>
+                  </td>
+                  <td className="px-3 py-2 text-slate-600">{c.company ?? "—"}</td>
+                  <td className="px-3 py-2 text-slate-600">{c.city ?? "—"}</td>
+                  <td className="px-3 py-2">
+                    {c.bin_id && binById.get(c.bin_id) ? (
+                      <Badge color="blue">{binById.get(c.bin_id)!.name}</Badge>
+                    ) : (
+                      <span className="text-slate-300">—</span>
+                    )}
+                  </td>
+                  <td
+                    className="px-3 py-2 text-slate-500"
+                    title={[
+                      c.last_email_at && `email ${relTime(c.last_email_at)}`,
+                      c.last_meeting_at && `meeting ${relTime(c.last_meeting_at)}`,
+                      c.last_contacted_at && `sent via app ${relTime(c.last_contacted_at)}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  >
+                    {relTime(lastInteraction(c))}
+                  </td>
+                  <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                    {deleteMode ? (
+                      <button
+                        className="rounded p-1 text-red-400 hover:bg-red-100 hover:text-red-700"
+                        title="Delete contact"
+                        onClick={() => void deleteOne(c.id)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    ) : (
+                      c.email && (
+                        <button
+                          className="rounded p-1 text-slate-400 hover:bg-blue-100 hover:text-blue-700"
+                          title="Email"
+                          onClick={() => setComposeFor(c)}
+                        >
+                          <Mail className="h-4 w-4" />
+                        </button>
+                      )
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      {showCsv && (
+        <CsvImportModal bins={bins} onClose={() => setShowCsv(false)} onImported={() => void load()} />
+      )}
+      {showGoogle && (
+        <GoogleImportModal bins={bins} onClose={() => setShowGoogle(false)} onImported={() => void load()} />
+      )}
+      {showGmailScan && (
+        <GmailScanModal
+          contacts={contacts}
+          bins={bins}
+          onClose={() => setShowGmailScan(false)}
+          onImported={() => void load()}
+        />
+      )}
+      {showMerge && (
+        <MergeModal
+          contacts={contacts}
+          bins={bins}
+          onClose={() => setShowMerge(false)}
+          onMerged={() => void load()}
+        />
+      )}
+      {showAdd && (
+        <AddContactModal
+          bins={bins}
+          onClose={() => setShowAdd(false)}
+          onAdded={() => {
+            setShowAdd(false);
+            void load();
+          }}
+        />
+      )}
+      {composeFor && (
+        <ComposeModal contact={composeFor} onClose={() => setComposeFor(null)} onSent={() => void load()} />
+      )}
+    </div>
+  );
+}
+
+function AddContactModal({
+  bins,
+  onClose,
+  onAdded,
+}: {
+  bins: Bin[];
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const { session } = useAuth();
+  const [form, setForm] = useState({
+    first_name: "",
+    last_name: "",
+    email: "",
+    company: "",
+    title: "",
+    city: "",
+    bin_id: "",
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function set<K extends keyof typeof form>(key: K, value: string) {
+    setForm({ ...form, [key]: value });
+  }
+
+  async function save() {
+    if (!session) return;
+    if (!form.first_name && !form.last_name && !form.email) {
+      setError("Give them at least a name or an email.");
+      return;
+    }
+    setBusy(true);
+    const { error: err } = await supabase.from("contacts").insert({
+      user_id: session.user.id,
+      first_name: form.first_name || null,
+      last_name: form.last_name || null,
+      email: form.email.trim().toLowerCase() || null,
+      company: form.company || null,
+      title: form.title || null,
+      city: form.city || null,
+      bin_id: form.bin_id || null,
+      source: "manual",
+    });
+    setBusy(false);
+    if (err) setError(err.message);
+    else onAdded();
+  }
+
+  return (
+    <Modal title="Add contact" onClose={onClose}>
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="First name">
+            <Input value={form.first_name} onChange={(e) => set("first_name", e.target.value)} />
+          </Field>
+          <Field label="Last name">
+            <Input value={form.last_name} onChange={(e) => set("last_name", e.target.value)} />
+          </Field>
+        </div>
+        <Field label="Email">
+          <Input type="email" value={form.email} onChange={(e) => set("email", e.target.value)} />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Company">
+            <Input value={form.company} onChange={(e) => set("company", e.target.value)} />
+          </Field>
+          <Field label="Title">
+            <Input value={form.title} onChange={(e) => set("title", e.target.value)} />
+          </Field>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="City">
+            <Input value={form.city} onChange={(e) => set("city", e.target.value)} />
+          </Field>
+          <Field label="Bin">
+            <Select value={form.bin_id} onChange={(e) => set("bin_id", e.target.value)}>
+              <option value="">No bin</option>
+              {bins.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => void save()} busy={busy}>
+            Save
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

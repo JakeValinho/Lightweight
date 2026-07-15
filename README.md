@@ -1,0 +1,182 @@
+# Lightweight — Personal Relationship Manager
+
+A personal network manager you can use through every stage of life — school, job
+hunting, working — to organize the people you know and actually stay in touch with
+them through your own Gmail.
+
+**What it does**
+
+- **Contacts** — import from CSV (with column mapping) or Google Contacts; standard
+  fields (company, title, city, …) plus unlimited **custom categories**; sort and
+  filter by company, city, bin, or group so you can see where your network is.
+  Delete mode for fast pruning, and one-click **merge** for duplicates (clean merges
+  are automatic; genuinely conflicting fields ask you to pick).
+- **Gmail discovery** — scan your recent mail for *real* conversations (people you
+  wrote to; automated/newsletter/promo senders filtered out) and add them as
+  contacts in one click.
+- **“Last spoke” tracking** — syncs Gmail (last email either direction) and Google
+  Calendar (last meeting you both attended) per contact, so every contact shows how
+  long it's been — and the list sorts by it, longest-quiet first.
+- **Bins** — mutually exclusive buckets with an *anchor attribute*
+  (e.g. “People in Vancouver”, anchored on *Vancouver*). A contact lives in exactly one bin.
+- **Groups** — free-form, non-exclusive tags inside a bin (Analysts, Associates, VPs…).
+- **Drip campaigns** — email a set of people one at a time, spaced N days apart
+  (10 people at one company probably sit next to each other — don’t blast them the
+  same morning). Templates support `{{first_name}}`, `{{company}}`, etc.
+- **AI drafting** — a personal profile page (background, goals, writing style,
+  signature) feeds Claude, which drafts personalized emails per contact.
+- **Gmail integration** — everything sends from *your* Gmail via the API; every send
+  is logged and `last contacted` is tracked per person.
+- **Map** — your network on a world map (Leaflet + OpenStreetMap, no API key).
+  City-level bubbles with counts that split apart as you zoom; click a city to see
+  who's there. Filterable by company, bin, and group. No coordinates needed —
+  city names are geocoded automatically and cached.
+- **Dashboard** — network size, top companies/cities, recent sends, upcoming drips.
+- **Private by construction** — Supabase row-level security on every table; Google
+  login via Supabase Auth.
+
+## Stack
+
+| Layer | Choice |
+|---|---|
+| Frontend | Vite + React + TypeScript + Tailwind (blue business theme) |
+| Backend | Supabase — Postgres (RLS), Auth (Google), Edge Functions |
+| Email | Gmail API, sent as the signed-in user |
+| AI | Anthropic API (`claude-opus-4-8`) from the `draft-email` edge function |
+| Scheduling | pg_cron + pg_net → `process-campaigns` edge function |
+| Map | Leaflet + CARTO/OSM tiles (lazy-loaded); Open-Meteo geocoder (keyless) |
+
+```
+supabase/
+  migrations/0001_init.sql      schema, RLS, triggers, cron snippet
+  migrations/0002_city_locations.sql   geocoding cache for the map
+  functions/
+    _shared/                    cors, google (token refresh + send), templates
+    gmail-send/                 send one email now
+    draft-email/                Claude-drafted subject+body
+    process-campaigns/          send all due drip emails (cron or manual)
+src/
+  lib/                          supabase client, types, csv mapping, templates
+  hooks/useAuth.tsx             Google OAuth (+ stores refresh token)
+  components/                   ui primitives, layout, compose + import modals
+  pages/                        Dashboard, Contacts, ContactDetail, BinsGroups,
+                                Campaigns, CampaignDetail, Profile, Settings, Login
+```
+
+---
+
+## Setup
+
+### 1. Supabase project
+
+1. Create a project at [supabase.com](https://supabase.com).
+2. Apply the schema: either `supabase db push` (with the CLI linked), or paste
+   each file in `supabase/migrations/` (in order) into **SQL Editor → Run**.
+
+### 2. Google Cloud (OAuth + APIs)
+
+1. In [Google Cloud Console](https://console.cloud.google.com), create a project and
+   **enable the Gmail API and the People API** (APIs & Services → Library).
+2. Configure the **OAuth consent screen**; add the scopes
+   `.../auth/gmail.send`, `.../auth/gmail.readonly`, `.../auth/contacts.readonly`
+   and `.../auth/calendar.readonly`; add yourself as a test user. Also enable the
+   **Google Calendar API** in the API library.
+   > While the consent screen is in *Testing* mode, Google expires refresh tokens
+   > after 7 days — fine for trying it out, but **publish the app** for real use
+   > (or just re-sign-in when sending starts failing).
+3. Create an **OAuth client ID** (type: Web application) with the authorized
+   redirect URI: `https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback`
+4. In Supabase **Dashboard → Authentication → Providers → Google**, paste the client
+   ID and secret and enable the provider. Add your dev URL (`http://localhost:5173`)
+   to **Authentication → URL Configuration → Redirect URLs**.
+
+### 3. Edge functions
+
+```sh
+supabase functions deploy gmail-send
+supabase functions deploy draft-email
+supabase functions deploy process-campaigns
+
+supabase secrets set \
+  GOOGLE_CLIENT_ID="..." \
+  GOOGLE_CLIENT_SECRET="..." \
+  ANTHROPIC_API_KEY="sk-ant-..." \
+  CRON_SECRET="any-long-random-string"
+```
+
+### 4. Scheduled drip sending (optional but recommended)
+
+Enable the `pg_cron` and `pg_net` extensions (Dashboard → Database → Extensions),
+then run the commented `cron.schedule(...)` snippet at the bottom of
+`0001_init.sql` with your project ref, anon key, and `CRON_SECRET` filled in.
+Without cron you can still send due emails anytime with the **Process due now**
+button on any campaign.
+
+### 5. Frontend
+
+```sh
+cp .env.example .env    # fill in VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY
+npm install
+npm run dev             # http://localhost:5173
+```
+
+---
+
+## How the pieces fit
+
+- **Sign-in = permission.** The Google login requests `gmail.send` +
+  `contacts.readonly` with offline access; the refresh token is stored in
+  `google_tokens` (RLS-protected) so edge functions can send drip emails while
+  you’re not in the app.
+- **Bins are exclusive by schema** — a single `bin_id` column on `contacts`.
+  Groups are a join table, so a person can carry any number of group tags.
+- **Custom categories** live in `contacts.custom` (JSONB) with the list of defined
+  categories in `field_defs` — add a new category once, it appears on every contact.
+- **Drip scheduling is precomputed**: creating a campaign writes one
+  `campaign_recipients` row per person with `scheduled_at = start + position × interval`.
+  The processor is idempotent and only touches `pending` rows in `active` campaigns,
+  so cron and the manual button can never double-send.
+- **AI drafts** are built server-side from your profile + the contact’s fields,
+  notes, custom categories, and prior email history to that person.
+- **Gmail discovery is conservative by design.** Candidates come primarily from
+  your *sent* mail — if you wrote to someone, it was a real conversation. Inbox
+  senders are included too but automated addresses (no-reply, notifications,
+  newsletters, receipts…) and Gmail's promotions/social/updates categories are
+  filtered out, and nothing is saved until you confirm the list.
+- **Activity sync is read-only and client-side.** “Sync activity” reads recent
+  Gmail headers (never bodies) and Calendar events in your browser using your
+  login token, then writes only two timestamps per contact: `last_email_at` and
+  `last_meeting_at`. “Last spoke” = most recent of those plus app sends.
+- **Merging keeps everything.** The oldest record survives; group tags, campaign
+  spots and email history are re-pointed to it; notes are concatenated; activity
+  dates take the most recent. Only truly conflicting field values (two different
+  phone numbers, two bins…) require a human pick.
+- **Map geocoding is one lookup per city, ever.** The first time a new city name
+  appears on any contact, the app asks the (free, keyless) Open-Meteo geocoder for
+  candidates and caches the winner in `city_locations`. Ambiguous names resolve to
+  the biggest place (“Vancouver” → Vancouver BC, not Vancouver WA) unless a hint
+  says otherwise — the contact’s country field, or a suffix like “Vancouver, WA”.
+  Anything that matched wrong can be re-pointed (or hidden) in the map’s
+  **Manage locations** panel; manual picks are never overwritten. Contacts with no
+  city simply stay off the map and are counted under it.
+
+## Chrome extension (future)
+
+The architecture is already extension-ready: all data access goes through
+supabase-js (anon key + user JWT, RLS enforced) and the three edge functions
+(CORS is open). An extension would reuse the same Supabase session — e.g. capture
+a LinkedIn profile into `contacts` from a content script — with no backend changes.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| “Gmail is not connected” when sending | Sign out/in again (Settings → Reconnect Google) — the consent screen must show and grant offline access. |
+| Sends fail after ~a week in dev | Testing-mode refresh tokens expire — publish the Google OAuth app. |
+| Google import says session expired | The short-lived Google token is gone; reconnect Google and retry. |
+| AI draft returns an error | Check `ANTHROPIC_API_KEY` secret and function logs (`supabase functions logs draft-email`). |
+| Drips not sending | Is the campaign **active**? Is cron scheduled? Try **Process due now** and check `supabase functions logs process-campaigns`. |
+| “Scan Gmail” / “Sync activity” asks to reconnect | The read scopes were added after your last sign-in — sign in with Google again and approve them. |
+| Gmail scan misses someone | Only recent mail is scanned (~300 sent + ~300 inbox). Email them once and rescan, or add them manually. |
+| A city landed in the wrong place on the map | Map → **Manage locations** → pick the right candidate or search for it. |
+| Contacts missing from the map | They have no city, or their city couldn’t be matched — the note under the map counts both, and “fix locations” opens the panel. |
