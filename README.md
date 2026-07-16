@@ -185,21 +185,29 @@ A Manifest V3 extension (plain JS, no build step) that puts Lightweight inside
 LinkedIn:
 
 - **Profile sidebar** — on any `linkedin.com/in/…` page, a floating panel shows
-  whether the person is in your contacts, their title/company on file, when you
-  last spoke, and your notes. One-click **Add to Lightweight** does a *rich*
-  capture via LinkedIn's own profile endpoints: name, current title + company
-  (from the real positions list, not headline guessing), city, country, their
-  email and website when shared with connections (email auto-bucketed
-  work/personal), Industry and School as custom categories, and an About +
-  experience + education digest saved into notes. **Update from this profile**
-  refreshes title/company and fills any blank fields — it never overwrites data
-  you already have. If the endpoints are unavailable it falls back to what's
-  visible on the page.
+  whether the person is in your contacts, what's on file vs what LinkedIn says
+  now (current role from their *experience list*, never the headline), their
+  schools and past companies, when you last spoke, and your notes. It knows
+  your own profile and shows a "that's you" card instead of offering to add
+  yourself. One-click **Add to Lightweight** captures: name, current title +
+  company, city, country, email and website when shared with connections
+  (email auto-bucketed work/personal), Industry + **all schools** + past
+  companies as custom categories, and an About + experience + education digest
+  in notes. **Update from this profile** refreshes title/company and fills any
+  blank fields — it never overwrites data you already have. Profile lookups
+  only run while the panel is open, are cached per profile, and fall back to
+  page-visible data if the endpoints are unavailable.
 - **Connections sync** — from the same panel, "Sync connections" walks your own
-  connections through your logged-in LinkedIn session, diffs everyone's current
-  title/company against your database, and shows a review list of **detected job
-  changes** (old → new, pre-checked) plus new people (unchecked) before anything
-  is written.
+  connections through your logged-in LinkedIn session and shows a review list of
+  **detected job changes** (old → new, pre-checked) plus new people (unchecked)
+  before anything is written. Headlines are treated as unreliable: they act only
+  as a *change detector* (a clean "Title at Company" headline disagreeing with
+  what's on file), and every suspected change is **verified against the person's
+  full profile — the real experience section — before an update is proposed**
+  (capped at `VERIFY_CAP` full-profile reads per run). Joke headlines never
+  become job titles; for new people, unparseable headlines are stored as a note
+  instead of a title. Trade-off: someone whose headline never mentions their job
+  won't be flagged by sync — they're caught when you visit their profile.
 
 **Install:** `chrome://extensions` → enable *Developer mode* → *Load unpacked* →
 pick the `extension/` folder. Then open the Lightweight web app while signed in —

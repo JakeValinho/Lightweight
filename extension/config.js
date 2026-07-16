@@ -11,4 +11,6 @@ globalThis.LW_CONFIG = {
   MAX_CONNECTIONS: 3000,
   // don't re-walk the network more often than this without an explicit override
   SYNC_COOLDOWN_HOURS: 8,
+  // per-run cap on full-profile fetches used to verify suspected job changes
+  VERIFY_CAP: 25,
 };

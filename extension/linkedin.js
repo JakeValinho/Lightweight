@@ -230,7 +230,8 @@ const positionIsCurrent = (p) => !(p.timePeriod?.endDate ?? p.dateRange?.end);
 /**
  * Pull the full profile via LinkedIn's own endpoints: about, positions,
  * education, industry — and contact info (email/websites, usually only
- * shared between connections). Returns a ready-to-insert contact row.
+ * shared between connections). The job title comes from the most recent
+ * EXPERIENCE entry, never the headline (headline only as last resort).
  */
 async function fetchProfileDetails(slug) {
   const enc = encodeURIComponent(slug);
@@ -247,6 +248,10 @@ async function fetchProfileDetails(slug) {
   if (view.profile) {
     profile = view.profile;
     positions = view.positionView?.elements ?? [];
+    // newer responses group positions by company
+    if (positions.length === 0 && view.positionGroupView?.elements) {
+      positions = view.positionGroupView.elements.flatMap((g) => g.positions ?? []);
+    }
     educations = view.educationView?.elements ?? [];
   } else {
     const included = view.included ?? [];
@@ -255,17 +260,21 @@ async function fetchProfileDetails(slug) {
     educations = included.filter((e) => (e.$type ?? "").includes("profile.Education"));
   }
 
+  const companyOf = (p) => p?.companyName ?? p?.company?.name ?? null;
+  // most recent first, so "current" and career lines read newest → oldest
+  const startKey = (p) =>
+    (p.timePeriod?.startDate?.year ?? p.dateRange?.start?.year ?? 0) * 100 +
+    (p.timePeriod?.startDate?.month ?? p.dateRange?.start?.month ?? 0);
+  positions = [...positions].sort((a, b) => startKey(b) - startKey(a));
+
   const current = positions.find(positionIsCurrent) ?? positions[0] ?? null;
   const fromHeadline = parseHeadline(profile.headline ?? "");
-  const companyOf = (p) => p?.companyName ?? p?.company?.name ?? null;
 
-  const careerLines = positions
-    .slice(0, 4)
-    .map((p) => {
-      const years = positionYears(p);
-      return `${p.title ?? "?"} — ${companyOf(p) ?? "?"}${years ? ` (${years})` : ""}`;
-    });
-  const eduLines = educations.slice(0, 3).map((e) =>
+  const careerLines = positions.slice(0, 5).map((p) => {
+    const years = positionYears(p);
+    return `${p.title ?? "?"} — ${companyOf(p) ?? "?"}${years ? ` (${years})` : ""}`;
+  });
+  const eduLines = educations.slice(0, 4).map((e) =>
     [e.schoolName ?? e.school?.name, [e.degreeName, e.fieldOfStudy].filter(Boolean).join(", ")]
       .filter(Boolean)
       .join(" — "),
@@ -280,18 +289,36 @@ async function fetchProfileDetails(slug) {
   notesParts.push(`Captured from LinkedIn ${new Date().toLocaleDateString()}`);
 
   const email = contactInfo?.emailAddress?.toLowerCase() ?? null;
+
+  // structured extras for the contact card
+  const schools = [
+    ...new Set(educations.map((e) => e.schoolName ?? e.school?.name).filter(Boolean)),
+  ].slice(0, 4);
+  const currentCompany = companyOf(current);
+  const pastCompanies = [
+    ...new Set(
+      positions
+        .filter((p) => p !== current)
+        .map(companyOf)
+        .filter((c) => c && c !== currentCompany),
+    ),
+  ].slice(0, 5);
+
   const custom = {};
   if (profile.industryName) custom["Industry"] = profile.industryName;
-  const school = educations[0]?.schoolName ?? educations[0]?.school?.name;
-  if (school) custom["School"] = school;
+  if (schools.length > 0) custom["School"] = schools.join(", ");
+  if (pastCompanies.length > 0) custom["Past Companies"] = pastCompanies.join(", ");
+
+  const title = current?.title ?? fromHeadline.title;
+  const company = currentCompany ?? fromHeadline.company;
 
   const row = {
     source: "linkedin",
     first_name: profile.firstName ?? null,
     last_name: profile.lastName ?? null,
     email,
-    title: current?.title ?? fromHeadline.title,
-    company: companyOf(current) ?? fromHeadline.company,
+    title,
+    company,
     city: profile.locationName ? profile.locationName.split(",")[0].trim() : null,
     country: profile.geoCountryName ?? null,
     website: contactInfo?.websites?.[0]?.url ?? null,
@@ -303,19 +330,63 @@ async function fetchProfileDetails(slug) {
     if (emailKind(email) === "work") row.email_work = email;
     else row.email_personal = email;
   }
-  return { row, customKeys: Object.keys(custom) };
+  return {
+    row,
+    customKeys: Object.keys(custom),
+    summary: { title, company, schools, pastCompanies },
+  };
 }
 
-/* ── diffing connections against Lightweight ────────────────────── */
+/* own-profile detection + per-profile details cache */
 
-function computeDiff(contacts, people) {
+let ownSlug; // undefined = unknown yet, null = couldn't determine
+async function getOwnSlug() {
+  if (ownSlug !== undefined) return ownSlug;
+  try {
+    const me = await voyagerGet("/voyager/api/me");
+    ownSlug = me?.miniProfile?.publicIdentifier ?? null;
+  } catch {
+    ownSlug = null;
+  }
+  return ownSlug;
+}
+
+const detailsCache = new Map(); // slug → details | null (null = fetch failed)
+async function getDetails(slug) {
+  if (detailsCache.has(slug)) return detailsCache.get(slug);
+  let details = null;
+  try {
+    details = await fetchProfileDetails(slug);
+  } catch {
+    // endpoint drift / privacy — page-scrape fallback still works
+  }
+  detailsCache.set(slug, details);
+  return details;
+}
+
+/* ── sync planning ──────────────────────────────────────────────── */
+// Headlines are unreliable ("Dreamer | Builder ☕"), so they're only a
+// CHANGE DETECTOR: a clean "Title at Company" headline that disagrees with
+// what's on file flags a candidate, and candidates get verified against the
+// full profile's experience section before any update is proposed.
+
+/** Parse the headline ONLY when it has a real "X at Y" shape; else null. */
+function cleanParseHeadline(headline) {
+  if (!headline) return null;
+  const first = headline.split("|")[0].trim();
+  const m = first.match(/^(.*?)\s+(?:at|@)\s+(.+)$/i);
+  if (!m) return null;
+  return { title: m[1].trim() || null, company: m[2].trim() || null };
+}
+
+function buildSyncPlan(contacts, people) {
   const nameCounts = new Map();
   for (const c of contacts) {
     const k = nameKey(c.first_name, c.last_name);
     if (k.includes(" ")) nameCounts.set(k, (nameCounts.get(k) ?? 0) + 1);
   }
 
-  const updates = [];
+  const candidates = []; // matched + headline hints a change → verify
   const news = [];
   for (const p of people) {
     const fullName = nameKey(p.first, p.last);
@@ -323,40 +394,74 @@ function computeDiff(contacts, people) {
     if (!match && fullName.includes(" ") && nameCounts.get(fullName) === 1) {
       match = contacts.find((c) => nameKey(c.first_name, c.last_name) === fullName);
     }
-    const { title, company } = parseHeadline(p.headline);
-    const profileUrl = p.slug ? `https://www.linkedin.com/in/${p.slug}` : null;
+    const clean = cleanParseHeadline(p.headline);
 
     if (match) {
-      const patch = {};
-      const changes = [];
-      if (title && title !== (match.title ?? "")) {
-        patch.title = title;
-        changes.push({ field: "title", from: match.title, to: title });
-      }
-      if (company && company !== (match.company ?? "")) {
-        patch.company = company;
-        changes.push({ field: "company", from: match.company, to: company });
-      }
-      if (profileUrl && !match.linkedin_url) patch.linkedin_url = profileUrl;
-      if (changes.length > 0) {
-        updates.push({ id: match.id, name: `${p.first} ${p.last}`.trim(), changes, patch });
+      if (!p.slug) continue; // nothing to verify against
+      const maybeChanged =
+        clean &&
+        ((clean.title && clean.title !== (match.title ?? "")) ||
+          (clean.company && clean.company !== (match.company ?? "")));
+      if (maybeChanged) {
+        candidates.push({ slug: p.slug, name: `${p.first} ${p.last}`.trim(), match });
       }
     } else if (p.first || p.last) {
+      // new person: only a clean headline parse may become title/company;
+      // anything else is preserved as a note, not passed off as a job title
       news.push({
         row: {
           source: "linkedin",
           first_name: p.first || null,
           last_name: p.last || null,
-          title,
-          company,
-          linkedin_url: profileUrl,
+          title: clean?.title ?? null,
+          company: clean?.company ?? null,
+          linkedin_url: p.slug ? `https://www.linkedin.com/in/${p.slug}` : null,
+          ...(!clean && p.headline ? { notes: `LinkedIn headline: ${p.headline}` } : {}),
         },
         label: `${p.first} ${p.last}`.trim(),
-        detail: [title, company].filter(Boolean).join(" · "),
+        detail: clean
+          ? [clean.title, clean.company].filter(Boolean).join(" · ")
+          : p.headline || "",
       });
     }
   }
-  return { updates, news };
+  return { candidates, news };
+}
+
+/** Fetch full profiles for suspected changes; diff against REAL positions. */
+async function verifyCandidates(candidates, onProgress) {
+  const cap = CFG.VERIFY_CAP ?? 25;
+  const toVerify = candidates.slice(0, cap);
+  const leftover = candidates.length - toVerify.length;
+  const updates = [];
+  let failed = 0;
+
+  for (let i = 0; i < toVerify.length; i++) {
+    onProgress?.(i + 1, toVerify.length);
+    const cand = toVerify[i];
+    const details = await getDetails(cand.slug);
+    if (!details) {
+      failed++;
+      continue;
+    }
+    const { title, company } = details.summary;
+    const patch = {};
+    const changes = [];
+    if (title && title !== (cand.match.title ?? "")) {
+      patch.title = title;
+      changes.push({ field: "title", from: cand.match.title, to: title });
+    }
+    if (company && company !== (cand.match.company ?? "")) {
+      patch.company = company;
+      changes.push({ field: "company", from: cand.match.company, to: company });
+    }
+    if (!cand.match.linkedin_url) patch.linkedin_url = `https://www.linkedin.com/in/${cand.slug}`;
+    if (changes.length > 0) {
+      updates.push({ id: cand.match.id, name: cand.name, changes, patch });
+    }
+    if (i < toVerify.length - 1) await jitter();
+  }
+  return { updates, leftover, failed };
 }
 
 /* ── panel UI ───────────────────────────────────────────────────── */
@@ -394,6 +499,8 @@ function bodyEl() {
 }
 
 async function render() {
+  // do nothing while collapsed — profile lookups only run when you can see them
+  if (ensurePanel().querySelector("#lw-card").classList.contains("lw-hidden")) return;
   const el = bodyEl();
   const status = await msg({ type: "status" });
   if (!status?.ok || !status.connected) {
@@ -415,39 +522,55 @@ async function renderProfileSection(slug) {
   const el = bodyEl().querySelector("#lw-profile");
   if (!el) return;
   try {
-    const contacts = await loadContacts();
+    // your own profile isn't a contact
+    const mySlug = await getOwnSlug();
+    if (mySlug && mySlug.toLowerCase() === slug.toLowerCase()) {
+      el.innerHTML = `
+        <div class="lw-name">That's you 👋</div>
+        <div class="lw-muted">Your own info lives in the app's My Profile page — it feeds the AI email drafts.</div>
+        <a class="lw-btn lw-btn-2nd" href="${CFG.APP_URL}/profile" target="_blank">Open My Profile</a>`;
+      return;
+    }
+
+    const [contacts, details] = await Promise.all([loadContacts(), getDetails(slug)]);
     const scraped = scrapeProfile();
     const match = matchContact(contacts, slug, scraped.name);
     const parsed = parseHeadline(scraped.headline);
 
+    // real experience data first; headline parse only if the API failed
+    const liveTitle = details?.summary.title ?? parsed.title;
+    const liveCompany = details?.summary.company ?? parsed.company;
+    const liveLine = [liveTitle, liveCompany].filter(Boolean).join(" · ");
+    const extraLines = details
+      ? `${details.summary.schools.length > 0 ? `<div class="lw-muted">Schools: ${esc(details.summary.schools.join(", "))}</div>` : ""}
+         ${details.summary.pastCompanies.length > 0 ? `<div class="lw-muted">Previously: ${esc(details.summary.pastCompanies.join(", "))}</div>` : ""}`
+      : "";
+
     if (match) {
       const spoke = lastSpoke(match);
       const titleChanged =
-        (parsed.title && parsed.title !== (match.title ?? "")) ||
-        (parsed.company && parsed.company !== (match.company ?? ""));
+        (liveTitle && liveTitle !== (match.title ?? "")) ||
+        (liveCompany && liveCompany !== (match.company ?? ""));
       el.innerHTML = `
         <div class="lw-name">${esc(scraped.name ?? `${match.first_name ?? ""} ${match.last_name ?? ""}`)}</div>
         <div class="lw-muted">On file: ${esc([match.title, match.company].filter(Boolean).join(" · ") || "no title/company")}</div>
+        ${liveLine ? `<div class="lw-muted">LinkedIn now: ${esc(liveLine)}</div>` : ""}
+        ${extraLines}
         <div class="lw-muted">Last spoke: <b>${relTime(spoke)}</b></div>
         ${match.notes ? `<div class="lw-notes">${esc(match.notes.slice(0, 180))}${match.notes.length > 180 ? "…" : ""}</div>` : ""}
         <a class="lw-btn lw-btn-2nd" href="${CFG.APP_URL}/contacts/${match.id}" target="_blank">Open in Lightweight</a>
         ${
           titleChanged
-            ? `<button class="lw-btn" id="lw-upd">Update to “${esc([parsed.title, parsed.company].filter(Boolean).join(" · "))}”</button>`
+            ? `<button class="lw-btn" id="lw-upd">Update to “${esc(liveLine)}”</button>`
             : ""
         }
         <div class="lw-msg" id="lw-profile-msg"></div>`;
       el.querySelector("#lw-upd")?.addEventListener("click", async (e) => {
         const btn = e.target;
         btn.disabled = true;
-        btn.textContent = "Reading profile…";
-        // richest source first; page headline as fallback
-        const details = await fetchProfileDetails(slug).catch(() => null);
         const patch = {};
-        const title = details?.row.title ?? parsed.title;
-        const company = details?.row.company ?? parsed.company;
-        if (title) patch.title = title;
-        if (company) patch.company = company;
+        if (liveTitle) patch.title = liveTitle;
+        if (liveCompany) patch.company = liveCompany;
         if (!match.linkedin_url) patch.linkedin_url = `https://www.linkedin.com/in/${slug}`;
         // fill blanks the profile can answer — never overwrite your data
         if (details) {
@@ -467,25 +590,25 @@ async function renderProfileSection(slug) {
     } else {
       el.innerHTML = `
         <div class="lw-name">${esc(scraped.name ?? "This person")}</div>
-        <div class="lw-muted">${esc(scraped.headline ?? "")}</div>
+        ${liveLine ? `<div class="lw-muted">${esc(liveLine)}</div>` : `<div class="lw-muted">${esc(scraped.headline ?? "")}</div>`}
+        ${extraLines}
         <div class="lw-muted">Not in your contacts yet.</div>
         <button class="lw-btn" id="lw-add">Add to Lightweight</button>
         <div class="lw-msg" id="lw-profile-msg"></div>`;
       el.querySelector("#lw-add")?.addEventListener("click", async (e) => {
         const btn = e.target;
         btn.disabled = true;
-        btn.textContent = "Reading profile…";
+        btn.textContent = "Adding…";
         const msgEl = el.querySelector("#lw-profile-msg");
 
-        // Rich capture via LinkedIn's own profile endpoints; if that fails
-        // (endpoint drift, privacy), fall back to what's visible on the page.
+        // Rich capture already fetched for the card; page-scrape fallback
+        // only when the profile endpoints failed.
         let row;
         let customKeys = [];
-        try {
-          const details = await fetchProfileDetails(slug);
+        if (details) {
           row = details.row;
           customKeys = details.customKeys;
-        } catch {
+        } else {
           const parts = (scraped.name ?? "").trim().split(/\s+/);
           row = {
             source: "linkedin",
@@ -575,6 +698,11 @@ function renderSyncSection() {
           : ""
       }
       ${
+        (syncState.candidateCount ?? 0) > 0
+          ? `<p class="lw-muted">${syncState.candidateCount} suspected change${syncState.candidateCount === 1 ? "" : "s"} verified against full profiles — updates below come from real experience data, not headlines.${syncState.verifyLeftover ? ` ${syncState.verifyLeftover} still unverified (per-run cap) — run again later.` : ""}${syncState.verifyFailed ? ` ${syncState.verifyFailed} profile${syncState.verifyFailed === 1 ? "" : "s"} couldn't be read.` : ""}</p>`
+          : ""
+      }
+      ${
         updates.length === 0
           ? `<p class="lw-muted">No job changes detected — everyone's title/company already matches.</p>`
           : `<div class="lw-list">${updates
@@ -658,14 +786,24 @@ async function runSync(force = false) {
       }),
     ]);
     await chrome.storage.local.set({ lastSyncAt: Date.now() });
-    const { updates, news } = computeDiff(contacts, result.people);
+
+    // stage 2: verify suspected job changes against real experience data
+    const plan = buildSyncPlan(contacts, result.people);
+    const verified = await verifyCandidates(plan.candidates, (done, total) => {
+      syncState.note = `verifying ${done}/${total} suspected job changes against full profiles…`;
+      renderSyncSection();
+    });
+
     syncState = {
       phase: "review",
-      updates,
-      news,
+      updates: verified.updates,
+      news: plan.news,
       partial: result.partial,
       fetched: result.fetched,
       total: result.total,
+      candidateCount: plan.candidates.length,
+      verifyLeftover: verified.leftover,
+      verifyFailed: verified.failed,
     };
   } catch (e) {
     syncState = { phase: "error", error: e.message };
