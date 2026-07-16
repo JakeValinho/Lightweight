@@ -1,13 +1,25 @@
-// process-campaigns — sends every due drip email, then marks finished
-// campaigns as completed. Two entry modes:
-//   • pg_cron (hourly): Authorization = anon key + x-cron-secret header → all users
+// process-campaigns — sends every due drip email (initial + follow-ups),
+// then marks finished campaigns as completed. Two entry modes:
+//   • pg_cron (hourly): x-cron-secret header → all users
 //   • the UI ("Process due now" button): user JWT → that user only
+//
+// Sequences: after a send, if the campaign has another follow-up, the
+// recipient is rescheduled (stage+1) at a random time inside the campaign's
+// send window, in the recipient's timezone. Follow-ups are skipped
+// automatically when the person has replied since the previous send.
 import { handleOptions, json } from "../_shared/cors.ts";
 import { adminClient, getUser } from "../_shared/supabase.ts";
-import { getAccessToken, sendGmail } from "../_shared/google.ts";
+import { checkReplied, getAccessToken, sendGmail } from "../_shared/google.ts";
 import { renderTemplate, templateVars } from "../_shared/template.ts";
+import { scheduleFollowUp } from "../_shared/schedule.ts";
 
 const BATCH_LIMIT = 25;
+
+interface FollowUp {
+  subject: string;
+  body: string;
+  days_after: number;
+}
 
 Deno.serve(async (req) => {
   const options = handleOptions(req);
@@ -42,6 +54,8 @@ Deno.serve(async (req) => {
   const profiles = new Map<string, unknown>();
   let sent = 0;
   let failed = 0;
+  let skipped = 0;
+  let deferred = 0;
 
   for (const r of due ?? []) {
     const fail = async (message: string) => {
@@ -68,21 +82,79 @@ Deno.serve(async (req) => {
           .select("*").eq("id", r.user_id).maybeSingle();
         profiles.set(r.user_id, profile);
       }
+      const accessToken = accessTokens.get(r.user_id)!;
 
-      const vars = templateVars(r.contact, profiles.get(r.user_id));
-      const subject = renderTemplate(r.subject ?? r.campaign.subject, vars);
-      const bodyText = renderTemplate(r.body ?? r.campaign.body, vars);
+      const stage: number = r.stage ?? 0;
+      const followUps = ((r.campaign.follow_ups ?? []) as FollowUp[]);
 
-      const result = await sendGmail(accessTokens.get(r.user_id)!, {
+      // Follow-ups only go out when they have NOT responded.
+      if (stage > 0 && r.sent_at) {
+        const replied = await checkReplied(accessToken, r.contact.email, r.sent_at);
+        if (replied === "replied") {
+          skipped++;
+          await db.from("campaign_recipients")
+            .update({ status: "skipped", error: "They replied — follow-up not needed" })
+            .eq("id", r.id);
+          continue;
+        }
+        if (replied === "unknown") {
+          // Couldn't verify — do NOT risk following up on someone who
+          // answered. Leave the row pending; the next run retries.
+          deferred++;
+          continue;
+        }
+      }
+
+      // Pick this stage's template: initial uses per-recipient overrides,
+      // follow-ups use the campaign's follow-up templates.
+      let subjectTpl: string;
+      let bodyTpl: string;
+      if (stage === 0) {
+        subjectTpl = r.subject ?? r.campaign.subject;
+        bodyTpl = r.body ?? r.campaign.body;
+      } else {
+        const fu = followUps[stage - 1];
+        if (!fu) throw new Error(`No follow-up template for stage ${stage}`);
+        subjectTpl = fu.subject;
+        bodyTpl = fu.body;
+      }
+
+      const vars = {
+        ...templateVars(r.contact, profiles.get(r.user_id)),
+        ...((r.merge_vars ?? {}) as Record<string, string>),
+      };
+      const subject = renderTemplate(subjectTpl, vars);
+      const bodyText = renderTemplate(bodyTpl, vars);
+
+      const result = await sendGmail(accessToken, {
         to: r.contact.email,
         subject,
         body: bodyText,
       });
 
       const now = new Date().toISOString();
-      await db.from("campaign_recipients")
-        .update({ status: "sent", sent_at: now, error: null })
-        .eq("id", r.id);
+      const nextFollowUp = followUps[stage]; // follow_ups[0] follows stage 0
+      if (nextFollowUp) {
+        // reschedule this recipient for the next email in the sequence
+        const tz = r.timezone ?? r.campaign.owner_timezone ?? null;
+        await db.from("campaign_recipients").update({
+          status: "pending",
+          stage: stage + 1,
+          sent_at: now,
+          error: null,
+          scheduled_at: scheduleFollowUp(
+            nextFollowUp.days_after,
+            r.campaign.send_window_start ?? 540,
+            r.campaign.send_window_end ?? 660,
+            tz,
+          ),
+        }).eq("id", r.id);
+      } else {
+        await db.from("campaign_recipients")
+          .update({ status: "sent", sent_at: now, error: null })
+          .eq("id", r.id);
+      }
+
       await db.from("email_log").insert({
         user_id: r.user_id,
         contact_id: r.contact_id,
@@ -93,7 +165,7 @@ Deno.serve(async (req) => {
         gmail_message_id: result.id,
       });
       await db.from("contacts")
-        .update({ last_contacted_at: now })
+        .update({ last_contacted_at: now, last_email_at: now })
         .eq("id", r.contact_id);
       sent++;
     } catch (err) {
@@ -114,5 +186,5 @@ Deno.serve(async (req) => {
     }
   }
 
-  return json({ ok: true, processed: (due ?? []).length, sent, failed });
+  return json({ ok: true, processed: (due ?? []).length, sent, failed, skipped, deferred });
 });

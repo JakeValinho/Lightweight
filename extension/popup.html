@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <style>
+      body {
+        width: 300px;
+        margin: 0;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        color: #0f172a;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 14px;
+        background: #0f172a;
+        color: #fff;
+      }
+      header .logo {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        background: #2563eb;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        font-size: 13px;
+      }
+      header .name {
+        font-size: 13px;
+        font-weight: 700;
+      }
+      main {
+        padding: 12px 14px;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .pill {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .ok { background: #d1fae5; color: #065f46; }
+      .bad { background: #fef3c7; color: #92400e; }
+      .muted { color: #64748b; font-size: 12px; }
+      a.button {
+        display: block;
+        margin-top: 10px;
+        text-align: center;
+        background: #1d4ed8;
+        color: #fff;
+        text-decoration: none;
+        border-radius: 6px;
+        padding: 7px 0;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      ol { padding-left: 18px; margin: 8px 0 0; }
+      ol li { margin-bottom: 4px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="logo">L</div>
+      <div class="name">Lightweight sidekick</div>
+    </header>
+    <main>
+      <div id="status">Checking…</div>
+      <div id="body"></div>
+    </main>
+    <script src="config.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

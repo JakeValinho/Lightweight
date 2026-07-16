@@ -1,11 +1,49 @@
-import { useEffect, useState } from "react";
-import { CheckCircle2, Download, RefreshCw, XCircle } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  CalendarDays,
+  Clock,
+  Download,
+  Mail,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  type LucideIcon,
+} from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../hooks/useAuth";
 import { ReauthError, syncActivity } from "../lib/google-sync";
 import { relTime } from "../lib/time";
 import type { Contact, SyncState } from "../lib/types";
-import { Button, Card, PageHeader, Spinner } from "../components/ui";
+import { Badge, Button, Card, PageHeader, Spinner } from "../components/ui";
+
+function SettingCard({
+  icon: Icon,
+  tint,
+  title,
+  status,
+  children,
+}: {
+  icon: LucideIcon;
+  tint: string; // e.g. "bg-red-100 text-red-600"
+  title: string;
+  status?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Card className="p-5">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className={`flex h-10 w-10 items-center justify-center rounded-lg ${tint}`}>
+            <Icon className="h-5 w-5" />
+          </div>
+          <h2 className="text-sm font-semibold text-slate-800">{title}</h2>
+        </div>
+        {status}
+      </div>
+      {children}
+    </Card>
+  );
+}
 
 export default function SettingsPage() {
   const { session, signInWithGoogle } = useAuth();
@@ -96,78 +134,96 @@ export default function SettingsPage() {
   if (hasToken === null) return <Spinner label="Loading…" />;
 
   return (
-    <div className="max-w-3xl">
-      <PageHeader title="Settings" />
+    <div className="max-w-4xl">
+      <PageHeader title="Settings" subtitle={session?.user.email ?? undefined} />
 
-      <div className="space-y-4">
-        <Card className="p-5">
-          <h2 className="mb-2 text-sm font-semibold text-slate-700">Google connection</h2>
+      <div className="grid gap-4 md:grid-cols-2">
+        <SettingCard
+          icon={Mail}
+          tint="bg-red-100 text-red-600"
+          title="Gmail"
+          status={
+            hasToken ? <Badge color="green">connected</Badge> : <Badge color="amber">not connected</Badge>
+          }
+        >
           {hasToken ? (
-            <div className="flex items-center gap-2 text-sm text-emerald-700">
-              <CheckCircle2 className="h-4 w-4" />
-              Gmail is connected — the app can send email as{" "}
-              <span className="font-medium">{session?.user.email}</span>, including scheduled
-              drip sends while you're offline.
-            </div>
+            <p className="text-sm text-slate-500">
+              Sending as <span className="font-medium text-slate-700">{session?.user.email}</span>,
+              including scheduled drip sends while you're offline. Gmail is also scanned
+              for contact discovery and per-contact email history.
+            </p>
           ) : (
             <div className="space-y-3">
-              <div className="flex items-center gap-2 text-sm text-amber-700">
-                <XCircle className="h-4 w-4" />
-                No Gmail sending permission stored yet.
-              </div>
-              <Button onClick={() => void signInWithGoogle()}>Reconnect Google</Button>
+              <p className="text-sm text-slate-500">
+                No sending permission stored yet — sign in with Google to connect.
+              </p>
+              <Button onClick={() => void signInWithGoogle()}>Connect Google</Button>
             </div>
           )}
           <p className="mt-3 text-xs text-slate-400">
-            If sending ever fails with a permissions error, reconnect Google here — signing in
-            again refreshes the stored token.
+            If sending or scanning ever fails with a permissions error, reconnecting here
+            refreshes the stored token.
           </p>
-        </Card>
+        </SettingCard>
 
-        <Card className="p-5">
-          <h2 className="mb-2 text-sm font-semibold text-slate-700">Activity sync</h2>
+        <SettingCard
+          icon={CalendarDays}
+          tint="bg-blue-100 text-blue-600"
+          title="Calendar & activity sync"
+          status={
+            syncState?.gmail_synced_at ? (
+              <Badge color="blue">synced {relTime(syncState.gmail_synced_at)}</Badge>
+            ) : (
+              <Badge>never synced</Badge>
+            )
+          }
+        >
           <p className="mb-3 text-sm text-slate-500">
-            Reads your recent Gmail and Google Calendar to fill in each contact's “last
-            spoke” — last email either direction and last meeting you both attended.
-            {syncState?.gmail_synced_at && (
-              <> Last synced {relTime(syncState.gmail_synced_at)}.</>
-            )}
+            Reads recent Gmail and Google Calendar to fill in each contact's “last spoke” —
+            last email either direction and last meeting together. You can also import
+            people from your meetings: Contacts → Import → Scan Calendar.
           </p>
           {syncNeedsReauth ? (
             <div className="space-y-2">
               <p className="text-sm text-amber-700">
-                Needs a fresh Google sign-in to grant read access to Gmail &amp; Calendar.
+                Needs a fresh Google sign-in to grant read access.
               </p>
               <Button onClick={() => void signInWithGoogle()}>Reconnect Google</Button>
             </div>
           ) : (
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <Button variant="secondary" onClick={() => void runSync()} busy={syncBusy}>
                 <RefreshCw className="h-4 w-4" /> Sync now
               </Button>
               {syncMsg && <span className="text-sm text-slate-500">{syncMsg}</span>}
             </div>
           )}
-        </Card>
+        </SettingCard>
 
-        <Card className="p-5">
-          <h2 className="mb-2 text-sm font-semibold text-slate-700">Your data</h2>
+        <SettingCard icon={Clock} tint="bg-amber-100 text-amber-600" title="Scheduled sending">
+          <p className="text-sm text-slate-500">
+            Drip campaigns are processed hourly by a scheduled job (the pg_cron snippet at
+            the bottom of the database migration). You can always trigger a run manually
+            with <span className="font-medium">Process due now</span> on any campaign.
+          </p>
+          <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-400">
+            <Send className="h-3.5 w-3.5" />
+            Every email sends from your own Gmail — nothing goes through third-party senders.
+          </div>
+        </SettingCard>
+
+        <SettingCard icon={Download} tint="bg-emerald-100 text-emerald-600" title="Your data">
           <p className="mb-3 text-sm text-slate-500">
-            Download everything (contacts, bins, groups, campaigns, email log) as JSON.
+            Download everything — contacts, bins, groups, campaigns, email log — as JSON.
           </p>
           <Button variant="secondary" onClick={() => void exportData()} busy={exporting}>
             <Download className="h-4 w-4" /> Export JSON
           </Button>
-        </Card>
-
-        <Card className="p-5">
-          <h2 className="mb-2 text-sm font-semibold text-slate-700">Scheduled sending</h2>
-          <p className="text-sm text-slate-500">
-            Drip campaigns are processed hourly by a scheduled job (see the pg_cron snippet at
-            the bottom of the database migration). You can also trigger a run manually from any
-            campaign's page with “Process due now”.
-          </p>
-        </Card>
+          <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-400">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Stored in your own Supabase project, protected by row-level security.
+          </div>
+        </SettingCard>
       </div>
     </div>
   );

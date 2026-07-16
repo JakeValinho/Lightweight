@@ -2,8 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowUpDown,
+  Briefcase,
+  CalendarDays,
+  ChevronDown,
+  FileSpreadsheet,
   GitMerge,
   Inbox,
+  Linkedin,
   Mail,
   Plus,
   RefreshCw,
@@ -11,6 +16,7 @@ import {
   Trash2,
   Upload,
   Users,
+  Wand2,
   X,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
@@ -24,13 +30,16 @@ import {
 } from "../lib/types";
 import { relTime } from "../lib/time";
 import { guessEmailType } from "../lib/people";
+import { CSV_PRESETS, type CsvPreset } from "../lib/csv";
 import { ReauthError, syncActivity } from "../lib/google-sync";
 import { useAuth } from "../hooks/useAuth";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner } from "../components/ui";
 import CsvImportModal from "../components/CsvImportModal";
 import GoogleImportModal from "../components/GoogleImportModal";
 import GmailScanModal from "../components/GmailScanModal";
+import CalendarScanModal from "../components/CalendarScanModal";
 import MergeModal from "../components/MergeModal";
+import InferEmailsModal from "../components/InferEmailsModal";
 import ComposeModal from "../components/ComposeModal";
 
 type SortKey = "name" | "company" | "city" | "last_spoke";
@@ -55,10 +64,13 @@ export default function Contacts() {
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deleteMode, setDeleteMode] = useState(false);
-  const [showCsv, setShowCsv] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [csvPreset, setCsvPreset] = useState<CsvPreset | null>(null);
   const [showGoogle, setShowGoogle] = useState(false);
   const [showGmailScan, setShowGmailScan] = useState(false);
+  const [showCalendarScan, setShowCalendarScan] = useState(false);
   const [showMerge, setShowMerge] = useState(false);
+  const [showInfer, setShowInfer] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [composeFor, setComposeFor] = useState<Contact | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -216,10 +228,9 @@ export default function Contacts() {
     setBulkBusy(false);
   }
 
-  async function deleteOne(id: string) {
-    // delete mode: instant, optimistic
-    setContacts((cs) => cs.filter((c) => c.id !== id));
-    await supabase.from("contacts").delete().eq("id", id);
+  function toggleDeleteMode() {
+    setDeleteMode(!deleteMode);
+    setSelected(new Set()); // selection semantics change between modes
   }
 
   const binById = useMemo(() => new Map(bins.map((b) => [b.id, b])), [bins]);
@@ -241,22 +252,53 @@ export default function Contacts() {
             >
               <RefreshCw className="h-4 w-4" /> Sync activity
             </Button>
-            <Button variant="secondary" onClick={() => setShowGmailScan(true)}>
-              <Inbox className="h-4 w-4" /> Scan Gmail
-            </Button>
-            <Button variant="secondary" onClick={() => setShowGoogle(true)}>
-              <Users className="h-4 w-4" /> Google
-            </Button>
-            <Button variant="secondary" onClick={() => setShowCsv(true)}>
-              <Upload className="h-4 w-4" /> CSV
-            </Button>
+            <div className="relative">
+              <Button variant="secondary" onClick={() => setImportOpen(!importOpen)}>
+                <Upload className="h-4 w-4" /> Import <ChevronDown className="h-3 w-3" />
+              </Button>
+              {importOpen && (
+                <>
+                  <div className="fixed inset-0 z-10" onClick={() => setImportOpen(false)} />
+                  <div className="absolute right-0 z-20 mt-1 w-52 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                    {(
+                      [
+                        [Inbox, "Scan Gmail", () => setShowGmailScan(true)],
+                        [CalendarDays, "Scan Calendar", () => setShowCalendarScan(true)],
+                        [Users, "Google Contacts", () => setShowGoogle(true)],
+                        [Linkedin, "LinkedIn export", () => setCsvPreset(CSV_PRESETS.linkedin)],
+                        [Briefcase, "Outlook export", () => setCsvPreset(CSV_PRESETS.outlook)],
+                        [FileSpreadsheet, "CSV file", () => setCsvPreset(CSV_PRESETS.csv)],
+                      ] as const
+                    ).map(([Icon, label, open]) => (
+                      <button
+                        key={label}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50"
+                        onClick={() => {
+                          setImportOpen(false);
+                          open();
+                        }}
+                      >
+                        <Icon className="h-4 w-4 text-slate-400" /> {label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
             <Button variant="secondary" onClick={() => setShowMerge(true)}>
               <GitMerge className="h-4 w-4" /> Merge
             </Button>
             <Button
+              variant="secondary"
+              title="Propose likely emails for contacts with a company but no email"
+              onClick={() => setShowInfer(true)}
+            >
+              <Wand2 className="h-4 w-4" /> Infer emails
+            </Button>
+            <Button
               variant={deleteMode ? "danger" : "secondary"}
-              onClick={() => setDeleteMode(!deleteMode)}
-              title="Toggle delete mode"
+              onClick={toggleDeleteMode}
+              title="Select contacts for deletion"
             >
               <Trash2 className="h-4 w-4" /> {deleteMode ? "Exit" : "Delete"}
             </Button>
@@ -292,14 +334,29 @@ export default function Contacts() {
       )}
 
       {deleteMode && (
-        <div className="mb-3 flex items-center justify-between rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
           <span>
-            <span className="font-semibold">Delete mode</span> — click the trash on any row to
-            remove it instantly. Row clicks won't open contacts while this is on.
+            <span className="font-semibold">Delete mode</span> — click rows to select them
+            {selected.size > 0 && (
+              <>
+                {" "}
+                · <span className="font-semibold">{selected.size} selected</span>
+              </>
+            )}
           </span>
-          <Button variant="secondary" onClick={() => setDeleteMode(false)}>
-            Done
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              variant="danger"
+              disabled={selected.size === 0}
+              busy={bulkBusy}
+              onClick={() => void bulkDelete()}
+            >
+              <Trash2 className="h-4 w-4" /> Delete {selected.size || ""}
+            </Button>
+            <Button variant="secondary" onClick={toggleDeleteMode}>
+              Done
+            </Button>
+          </div>
         </div>
       )}
 
@@ -420,17 +477,15 @@ export default function Contacts() {
             <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="w-8 px-3 py-2.5">
-                  {!deleteMode && (
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      onChange={() =>
-                        setSelected(
-                          allVisibleSelected ? new Set() : new Set(filtered.map((c) => c.id)),
-                        )
-                      }
-                    />
-                  )}
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={() =>
+                      setSelected(
+                        allVisibleSelected ? new Set() : new Set(filtered.map((c) => c.id)),
+                      )
+                    }
+                  />
                 </th>
                 {(
                   [
@@ -465,21 +520,25 @@ export default function Contacts() {
               {filtered.map((c) => (
                 <tr
                   key={c.id}
-                  className={
-                    deleteMode
-                      ? "hover:bg-red-50/60"
-                      : "cursor-pointer hover:bg-blue-50/50"
+                  className={`cursor-pointer transition-colors ${
+                    selected.has(c.id)
+                      ? deleteMode
+                        ? "bg-red-100/70 hover:bg-red-100"
+                        : "bg-blue-100/60 hover:bg-blue-100/80"
+                      : deleteMode
+                        ? "hover:bg-red-50/60"
+                        : "hover:bg-blue-50/50"
+                  }`}
+                  onClick={() =>
+                    deleteMode ? toggleSelect(c.id) : navigate(`/contacts/${c.id}`)
                   }
-                  onClick={() => !deleteMode && navigate(`/contacts/${c.id}`)}
                 >
                   <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                    {!deleteMode && (
-                      <input
-                        type="checkbox"
-                        checked={selected.has(c.id)}
-                        onChange={() => toggleSelect(c.id)}
-                      />
-                    )}
+                    <input
+                      type="checkbox"
+                      checked={selected.has(c.id)}
+                      onChange={() => toggleSelect(c.id)}
+                    />
                   </td>
                   <td className="px-3 py-2">
                     <div className="font-medium text-slate-800">{contactName(c)}</div>
@@ -507,24 +566,14 @@ export default function Contacts() {
                     {relTime(lastInteraction(c))}
                   </td>
                   <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                    {deleteMode ? (
+                    {!deleteMode && c.email && (
                       <button
-                        className="rounded p-1 text-red-400 hover:bg-red-100 hover:text-red-700"
-                        title="Delete contact"
-                        onClick={() => void deleteOne(c.id)}
+                        className="rounded p-1 text-slate-400 hover:bg-blue-100 hover:text-blue-700"
+                        title="Email"
+                        onClick={() => setComposeFor(c)}
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <Mail className="h-4 w-4" />
                       </button>
-                    ) : (
-                      c.email && (
-                        <button
-                          className="rounded p-1 text-slate-400 hover:bg-blue-100 hover:text-blue-700"
-                          title="Email"
-                          onClick={() => setComposeFor(c)}
-                        >
-                          <Mail className="h-4 w-4" />
-                        </button>
-                      )
                     )}
                   </td>
                 </tr>
@@ -534,8 +583,13 @@ export default function Contacts() {
         </Card>
       )}
 
-      {showCsv && (
-        <CsvImportModal bins={bins} onClose={() => setShowCsv(false)} onImported={() => void load()} />
+      {csvPreset && (
+        <CsvImportModal
+          bins={bins}
+          preset={csvPreset}
+          onClose={() => setCsvPreset(null)}
+          onImported={() => void load()}
+        />
       )}
       {showGoogle && (
         <GoogleImportModal bins={bins} onClose={() => setShowGoogle(false)} onImported={() => void load()} />
@@ -548,12 +602,27 @@ export default function Contacts() {
           onImported={() => void load()}
         />
       )}
+      {showCalendarScan && (
+        <CalendarScanModal
+          contacts={contacts}
+          bins={bins}
+          onClose={() => setShowCalendarScan(false)}
+          onImported={() => void load()}
+        />
+      )}
       {showMerge && (
         <MergeModal
           contacts={contacts}
           bins={bins}
           onClose={() => setShowMerge(false)}
           onMerged={() => void load()}
+        />
+      )}
+      {showInfer && (
+        <InferEmailsModal
+          contacts={contacts}
+          onClose={() => setShowInfer(false)}
+          onApplied={() => void load()}
         />
       )}
       {showAdd && (

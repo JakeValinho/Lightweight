@@ -96,11 +96,11 @@ export default function MergeModal({
           {clean.length > 0 && (
             <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2">
               <span className="text-sm text-emerald-800">
-                {clean.length} {clean.length === 1 ? "set has" : "sets have"} no conflicting
-                info — safe to merge automatically.
+                {clean.length} {clean.length === 1 ? "set has" : "sets have"} nothing
+                conflicting (work + personal email pairs are sorted automatically).
               </span>
               <Button onClick={() => void mergeAllClean()} busy={busy === "all"}>
-                <GitMerge className="h-4 w-4" /> Merge {clean.length} clean
+                <GitMerge className="h-4 w-4" /> Auto-merge {clean.length}
               </Button>
             </div>
           )}
@@ -143,13 +143,13 @@ export default function MergeModal({
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {conflict.options.map((option) => {
-                            const chosen = resolutions[idx]?.[conflict.key] === option;
+                            const chosen = resolutions[idx]?.[conflict.key] === option.value;
                             const display =
-                              conflict.key === "bin_id" ? binName(option) : option;
+                              conflict.key === "bin_id" ? binName(option.value) : option.label;
                             return (
                               <button
-                                key={option}
-                                onClick={() => choose(idx, conflict.key, option)}
+                                key={option.value}
+                                onClick={() => choose(idx, conflict.key, option.value)}
                                 className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
                                   chosen
                                     ? "border-blue-600 bg-blue-600 text-white"

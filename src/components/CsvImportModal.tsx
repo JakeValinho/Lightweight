@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import Papa from "papaparse";
-import { Upload } from "lucide-react";
+import { FileDown, Upload } from "lucide-react";
 import { supabase } from "../lib/supabase";
-import { CONTACT_FIELDS, guessMapping, type ColumnTarget } from "../lib/csv";
+import { CONTACT_FIELDS, CSV_PRESETS, guessMapping, type ColumnTarget, type CsvPreset } from "../lib/csv";
 import { guessEmailType } from "../lib/people";
 import type { Bin } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
@@ -10,12 +10,51 @@ import { Button, Field, Modal, Select } from "./ui";
 
 type Row = Record<string, string>;
 
+// Example file: standard columns plus one custom category ("How We Met")
+// to show that unmapped columns can become custom categories.
+const TEMPLATE_CSV = [
+  "First Name,Last Name,Email,Work Email,Personal Email,Phone,Company,Title,City,Country,LinkedIn,Notes,How We Met",
+  'Jane,Doe,jane.doe@acme.com,jane.doe@acme.com,janedoe@gmail.com,+1 604 555 0134,Acme Corp,Vice President,Vancouver,Canada,https://linkedin.com/in/janedoe,"Loves skiing, intro\'d me to her team",UBC alumni night',
+  "Raj,Patel,raj@summitcap.com,raj@summitcap.com,,+1 416 555 0187,Summit Capital,Analyst,Toronto,Canada,,Referred by Jane,Referral",
+].join("\n");
+
+function downloadTemplate() {
+  const blob = new Blob([TEMPLATE_CSV], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "lightweight-contacts-template.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** "https://www.linkedin.com/in/Jane-Doe-123/" → "in/jane-doe-123" */
+function normalizeLinkedin(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.toLowerCase().match(/linkedin\.com\/(in|pub)\/([^/?#]+)/);
+  if (m) return `${m[1]}/${m[2].replace(/\/+$/, "")}`;
+  const trimmed = url.trim().toLowerCase().replace(/\/+$/, "");
+  return trimmed || null;
+}
+
+interface ExistingContact {
+  id: string;
+  email: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  linkedin_url: string | null;
+  title: string | null;
+  company: string | null;
+}
+
 export default function CsvImportModal({
   bins,
+  preset = CSV_PRESETS.csv,
   onClose,
   onImported,
 }: {
   bins: Bin[];
+  preset?: CsvPreset;
   onClose: () => void;
   onImported: () => void;
 }) {
@@ -27,7 +66,11 @@ export default function CsvImportModal({
   const [binId, setBinId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ imported: number; skipped: number } | null>(null);
+  const [result, setResult] = useState<{
+    imported: number;
+    updated: number;
+    skipped: number;
+  } | null>(null);
 
   function handleFile(file: File) {
     setError(null);
@@ -41,7 +84,7 @@ export default function CsvImportModal({
           return;
         }
         setHeaders(hdrs);
-        setMapping(guessMapping(hdrs));
+        setMapping(guessMapping(hdrs, preset.aliases));
         setRows(res.data);
       },
       error: (err) => setError(err.message),
@@ -54,20 +97,44 @@ export default function CsvImportModal({
     setBusy(true);
     setError(null);
     try {
-      // Existing emails → skip duplicates
-      const { data: existing } = await supabase.from("contacts").select("email");
+      // Existing contacts — for dedupe, and (LinkedIn) in-place updates
+      const { data: existingData } = await supabase
+        .from("contacts")
+        .select("id, email, first_name, last_name, linkedin_url, title, company");
+      const existing = (existingData ?? []) as ExistingContact[];
       const existingEmails = new Set(
-        (existing ?? []).map((c) => c.email?.toLowerCase()).filter(Boolean),
+        existing.map((c) => c.email?.toLowerCase()).filter(Boolean),
       );
+
+      // Match indexes for update mode: LinkedIn URL → email → unambiguous name
+      const byEmail = new Map<string, ExistingContact>();
+      const byLinkedin = new Map<string, ExistingContact>();
+      const byName = new Map<string, ExistingContact>();
+      const nameCounts = new Map<string, number>();
+      if (preset.updateExisting) {
+        for (const c of existing) {
+          if (c.email) byEmail.set(c.email.toLowerCase(), c);
+          const li = normalizeLinkedin(c.linkedin_url);
+          if (li) byLinkedin.set(li, c);
+          const nameKey = `${(c.first_name ?? "").trim()} ${(c.last_name ?? "").trim()}`
+            .trim()
+            .toLowerCase();
+          if (nameKey.includes(" ")) {
+            nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1);
+            byName.set(nameKey, c);
+          }
+        }
+      }
 
       const seen = new Set<string>();
       const toInsert: Record<string, unknown>[] = [];
+      const toUpdate: { id: string; patch: Record<string, unknown> }[] = [];
       let skipped = 0;
 
       for (const row of rows) {
         const contact: Record<string, unknown> = {
           user_id: userId,
-          source: "csv",
+          source: preset.source,
           bin_id: binId || null,
           custom: {} as Record<string, string>,
         };
@@ -91,6 +158,36 @@ export default function CsvImportModal({
         const hasAnything =
           contact.first_name || contact.last_name || email || contact.company;
         if (!hasAnything) continue;
+
+        // Update mode (LinkedIn): refresh title/company on people we already have
+        if (preset.updateExisting) {
+          const li = normalizeLinkedin(contact.linkedin_url as string | undefined);
+          const nameKey = `${((contact.first_name as string) ?? "").trim()} ${((contact.last_name as string) ?? "").trim()}`
+            .trim()
+            .toLowerCase();
+          const match =
+            (li ? byLinkedin.get(li) : undefined) ??
+            (email ? byEmail.get(email) : undefined) ??
+            (nameKey.includes(" ") && nameCounts.get(nameKey) === 1
+              ? byName.get(nameKey)
+              : undefined);
+          if (match) {
+            const patch: Record<string, unknown> = {};
+            for (const key of ["title", "company", "linkedin_url"] as const) {
+              const next = (contact[key] as string | undefined)?.trim();
+              if (next && next !== (match[key] ?? "")) patch[key] = next;
+            }
+            // fill a missing email if the export happens to include one
+            if (email && !match.email && !existingEmails.has(email) && !seen.has(email)) {
+              patch.email = email;
+              seen.add(email);
+            }
+            if (Object.keys(patch).length > 0) toUpdate.push({ id: match.id, patch });
+            else skipped++;
+            continue;
+          }
+        }
+
         if (email && (existingEmails.has(email) || seen.has(email))) {
           skipped++;
           continue;
@@ -106,6 +203,14 @@ export default function CsvImportModal({
         if (insErr) throw new Error(insErr.message);
       }
 
+      for (const u of toUpdate) {
+        const { error: updErr } = await supabase
+          .from("contacts")
+          .update(u.patch)
+          .eq("id", u.id);
+        if (updErr) throw new Error(updErr.message);
+      }
+
       // Register any custom columns as field definitions
       const customKeys = headers.filter((h) => mapping[h] === "custom");
       if (customKeys.length > 0) {
@@ -115,7 +220,7 @@ export default function CsvImportModal({
         );
       }
 
-      setResult({ imported: toInsert.length, skipped });
+      setResult({ imported: toInsert.length, updated: toUpdate.length, skipped });
       onImported();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Import failed");
@@ -125,32 +230,67 @@ export default function CsvImportModal({
   }
 
   return (
-    <Modal title="Import contacts from CSV" onClose={onClose} wide>
+    <Modal title={preset.title} onClose={onClose} wide>
       {rows.length === 0 ? (
-        <div
-          className="flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed border-slate-300 px-6 py-12 text-center hover:border-blue-500 hover:bg-blue-50/40"
-          onClick={() => fileRef.current?.click()}
-        >
-          <Upload className="h-7 w-7 text-slate-400" />
-          <p className="text-sm font-medium text-slate-600">
-            Click to choose a .csv file
-          </p>
-          <p className="text-xs text-slate-400">
-            First row must be headers (e.g. a LinkedIn or Google Contacts export)
-          </p>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".csv,text/csv"
-            className="hidden"
-            onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
-          />
+        <div className="space-y-3">
+          {preset.instructions.length > 0 && (
+            <div className="rounded-md border border-blue-200 bg-blue-50 p-3">
+              <ol className="list-decimal space-y-1 pl-5 text-sm text-blue-900">
+                {preset.instructions.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ol>
+              {preset.note && <p className="mt-2 text-xs text-blue-800/70">{preset.note}</p>}
+            </div>
+          )}
+          <div
+            className="flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed border-slate-300 px-6 py-12 text-center hover:border-blue-500 hover:bg-blue-50/40"
+            onClick={() => fileRef.current?.click()}
+          >
+            <Upload className="h-7 w-7 text-slate-400" />
+            <p className="text-sm font-medium text-slate-600">
+              Click to choose a .csv file
+            </p>
+            <p className="text-xs text-slate-400">
+              First row must be headers (e.g. a LinkedIn or Google Contacts export)
+            </p>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+            />
+          </div>
+          {preset.id === "csv" && (
+            <div className="text-center">
+              <button
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-700 hover:underline"
+                onClick={downloadTemplate}
+              >
+                <FileDown className="h-4 w-4" /> Download an example template (.csv)
+              </button>
+              <p className="mt-1 text-xs text-slate-400">
+                Shows the expected columns — including work/personal emails and a custom
+                category column.
+              </p>
+            </div>
+          )}
         </div>
       ) : result ? (
         <div className="space-y-4 text-center">
           <p className="text-sm text-slate-700">
             Imported <span className="font-semibold text-emerald-600">{result.imported}</span>{" "}
-            contacts{result.skipped > 0 && <> · skipped {result.skipped} duplicates</>}.
+            new
+            {result.updated > 0 && (
+              <>
+                {" "}
+                · updated{" "}
+                <span className="font-semibold text-blue-700">{result.updated}</span> existing
+                (title / company)
+              </>
+            )}
+            {result.skipped > 0 && <> · {result.skipped} unchanged</>}.
           </p>
           <Button onClick={onClose}>Done</Button>
         </div>

@@ -74,6 +74,7 @@ export default function ManageLocationsModal({
         country: cand?.country ?? row.loc?.country ?? null,
         admin1: cand?.admin1 ?? row.loc?.admin1 ?? null,
         population: cand?.population ?? row.loc?.population ?? null,
+        timezone: cand?.timezone ?? row.loc?.timezone ?? null,
         status: cand ? "manual" : "not_found",
         candidates: merged.slice(0, 8),
         updated_at: new Date().toISOString(),

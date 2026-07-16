@@ -96,6 +96,12 @@ export default function ComposeModal({
 
         <Field label="To">
           <Input value={contact.email ?? ""} disabled />
+          {contact.email_inferred && (
+            <p className="mt-1 text-xs font-medium text-amber-700">
+              ⚠ This address was inferred from their name + company — it may not exist. Verify
+              it on the contact page if the send matters.
+            </p>
+          )}
         </Field>
         <Field label="Subject">
           <Input value={subject} onChange={(e) => setSubject(e.target.value)} />

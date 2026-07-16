@@ -2,8 +2,12 @@ export interface Profile {
   id: string;
   full_name: string | null;
   email: string | null;
-  headline: string | null;
+  headline: string | null; // legacy — no longer shown in the UI
   location: string | null;
+  languages: string | null;
+  education: string | null;
+  work_history: string | null;
+  cities_lived: string | null;
   bio: string | null;
   goals: string | null;
   writing_style: string | null;
@@ -29,7 +33,14 @@ export interface Group {
   created_at: string;
 }
 
-export type ContactSource = "manual" | "csv" | "google" | "gmail";
+export type ContactSource =
+  | "manual"
+  | "csv"
+  | "google"
+  | "gmail"
+  | "calendar"
+  | "linkedin"
+  | "outlook";
 
 export interface Contact {
   id: string;
@@ -38,6 +49,7 @@ export interface Contact {
   first_name: string | null;
   last_name: string | null;
   email: string | null;
+  email_inferred: boolean;
   phone: string | null;
   email_work: string | null;
   email_personal: string | null;
@@ -93,6 +105,12 @@ export interface ContactGroup {
 
 export type CampaignStatus = "draft" | "active" | "paused" | "completed";
 
+export interface FollowUp {
+  subject: string;
+  body: string;
+  days_after: number; // days after the previous email in the sequence
+}
+
 export interface Campaign {
   id: string;
   user_id: string;
@@ -102,6 +120,11 @@ export interface Campaign {
   interval_days: number;
   start_at: string;
   status: CampaignStatus;
+  follow_ups: FollowUp[];
+  send_window_start: number; // minutes from midnight
+  send_window_end: number;
+  use_recipient_timezone: boolean;
+  owner_timezone: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -118,6 +141,9 @@ export interface CampaignRecipient {
   status: RecipientStatus;
   subject: string | null;
   body: string | null;
+  merge_vars: Record<string, string>;
+  stage: number; // 0 = initial email, 1 = first follow-up, …
+  timezone: string | null;
   sent_at: string | null;
   error: string | null;
   contact?: Contact;
@@ -143,6 +169,7 @@ export interface GeoCandidate {
   country_code: string | null;
   admin1: string | null;
   population: number | null;
+  timezone: string | null;
 }
 
 export type CityLocationStatus = "resolved" | "manual" | "not_found";
@@ -157,6 +184,7 @@ export interface CityLocation {
   country: string | null;
   admin1: string | null;
   population: number | null;
+  timezone: string | null;
   status: CityLocationStatus;
   candidates: GeoCandidate[];
   updated_at: string;

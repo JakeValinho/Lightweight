@@ -50,8 +50,11 @@ Deno.serve(async (req) => {
 
   const senderLines = [
     profile?.full_name && `Name: ${profile.full_name}`,
-    profile?.headline && `Headline: ${profile.headline}`,
     profile?.location && `Location: ${profile.location}`,
+    profile?.languages && `Languages spoken: ${profile.languages}`,
+    profile?.cities_lived && `Cities lived in: ${profile.cities_lived}`,
+    profile?.education && `Education: ${profile.education}`,
+    profile?.work_history && `Work history: ${profile.work_history}`,
     profile?.bio && `Background: ${profile.bio}`,
     profile?.goals && `Current goals: ${profile.goals}`,
   ].filter(Boolean).join("\n") || "(no profile details provided)";

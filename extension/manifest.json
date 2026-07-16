@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Lightweight — network sidekick",
+  "version": "0.1.0",
+  "description": "See your Lightweight contacts while browsing LinkedIn, sync connections through your own session, and catch job changes.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://zdujuobuqufijfbdvzfm.supabase.co/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Lightweight" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.linkedin.com/*"],
+      "js": ["config.js", "linkedin.js"],
+      "css": ["linkedin.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://localhost:5173/*"],
+      "js": ["app-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -36,6 +36,7 @@ export async function fetchCandidates(query: string): Promise<GeoCandidate[]> {
     country_code: (r.country_code as string) ?? null,
     admin1: (r.admin1 as string) ?? null,
     population: (r.population as number) ?? null,
+    timezone: (r.timezone as string) ?? null,
   }));
 }
 
@@ -103,6 +104,7 @@ export async function resolveCity(rawCity: string, countryHint?: string): Promis
       country: null,
       admin1: null,
       population: null,
+      timezone: null,
       status: "not_found",
       candidates: [],
     };
@@ -114,6 +116,7 @@ export async function resolveCity(rawCity: string, countryHint?: string): Promis
     country: best.country,
     admin1: best.admin1,
     population: best.population,
+    timezone: best.timezone,
     status: "resolved",
     candidates: candidates.slice(0, 6),
   };

@@ -39,6 +39,33 @@ export interface SendResult {
   threadId: string;
 }
 
+export type ReplyCheck = "replied" | "no_reply" | "unknown";
+
+/**
+ * Has this address emailed the user since `sinceIso`? (follow-up reply check)
+ * "unknown" means the check itself failed — callers must NOT send in that
+ * case; deferring to the next run beats following up on someone who answered.
+ */
+export async function checkReplied(
+  accessToken: string,
+  fromEmail: string,
+  sinceIso: string,
+): Promise<ReplyCheck> {
+  try {
+    const afterTs = Math.floor(new Date(sinceIso).getTime() / 1000);
+    const q = encodeURIComponent(`from:${fromEmail} after:${afterTs}`);
+    const res = await fetch(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&maxResults=1`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!res.ok) return "unknown";
+    const data = await res.json();
+    return ((data.messages ?? []) as unknown[]).length > 0 ? "replied" : "no_reply";
+  } catch {
+    return "unknown";
+  }
+}
+
 /** Send a plain-text email through the Gmail API as the token's owner. */
 export async function sendGmail(
   accessToken: string,

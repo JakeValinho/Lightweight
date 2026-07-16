@@ -27,6 +27,10 @@ export default function ProfilePage() {
             email: session.user.email ?? null,
             headline: null,
             location: null,
+            languages: null,
+            education: null,
+            work_history: null,
+            cities_lived: null,
             bio: null,
             goals: null,
             writing_style: null,
@@ -51,8 +55,11 @@ export default function ProfilePage() {
       id: session.user.id,
       full_name: profile.full_name || null,
       email: profile.email || null,
-      headline: profile.headline || null,
       location: profile.location || null,
+      languages: profile.languages || null,
+      education: profile.education || null,
+      work_history: profile.work_history || null,
+      cities_lived: profile.cities_lived || null,
       bio: profile.bio || null,
       goals: profile.goals || null,
       writing_style: profile.writing_style || null,
@@ -82,18 +89,48 @@ export default function ProfilePage() {
           </Field>
         </div>
 
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Languages spoken" hint='e.g. "English, French, Mandarin"'>
+            <Input
+              value={profile.languages ?? ""}
+              onChange={(e) => set("languages", e.target.value)}
+            />
+          </Field>
+          <Field label="Cities lived in" hint='e.g. "Vancouver, Toronto, London"'>
+            <Input
+              value={profile.cities_lived ?? ""}
+              onChange={(e) => set("cities_lived", e.target.value)}
+            />
+          </Field>
+        </div>
+
         <Field
-          label="Headline"
-          hint='One line about where you are right now, e.g. "3rd-year finance student at UBC" or "Analyst at RBC Capital Markets".'
+          label="Schools"
+          hint='Where you studied and what, e.g. "UBC — BCom Finance (2024–2028), Point Grey Secondary".'
         >
-          <Input value={profile.headline ?? ""} onChange={(e) => set("headline", e.target.value)} />
+          <Textarea
+            rows={2}
+            value={profile.education ?? ""}
+            onChange={(e) => set("education", e.target.value)}
+          />
         </Field>
 
         <Field
-          label="Background"
-          hint="Your story: education, work history, interests, anything a good email might reference. Update this as your life changes."
+          label="Jobs & work history"
+          hint='Roles and companies, most recent first, e.g. "Summer Analyst @ RBC (2026), Barista @ JJ Bean (2023–2025)".'
         >
-          <Textarea rows={5} value={profile.bio ?? ""} onChange={(e) => set("bio", e.target.value)} />
+          <Textarea
+            rows={3}
+            value={profile.work_history ?? ""}
+            onChange={(e) => set("work_history", e.target.value)}
+          />
+        </Field>
+
+        <Field
+          label="Background & other context"
+          hint="Anything else a good email might reference: interests, clubs, awards, what you're known for. Update this as your life changes."
+        >
+          <Textarea rows={4} value={profile.bio ?? ""} onChange={(e) => set("bio", e.target.value)} />
         </Field>
 
         <Field

@@ -6,23 +6,42 @@ them through your own Gmail.
 
 **What it does**
 
-- **Contacts** — import from CSV (with column mapping) or Google Contacts; standard
-  fields (company, title, city, …) plus unlimited **custom categories**; sort and
-  filter by company, city, bin, or group so you can see where your network is.
+- **Contacts** — import from CSV (with column mapping and a downloadable example
+  template), Google Contacts (live API), **LinkedIn** (guided Connections.csv
+  import), or **Outlook** (guided contacts-export import); standard fields
+  (company, title, city, work/personal emails and phones, …) plus unlimited
+  **custom categories**; sort and filter by company, city, bin, or group so you
+  can see where your network is.
   Delete mode for fast pruning, and one-click **merge** for duplicates (clean merges
   are automatic; genuinely conflicting fields ask you to pick).
 - **Gmail discovery** — scan your recent mail for *real* conversations (people you
   wrote to; automated/newsletter/promo senders filtered out) and add them as
   contacts in one click.
+- **Email inference** — for contacts with a name + company but no email (a common
+  CSV shape), **Infer emails** proposes addresses: if you already have someone at
+  that company with a real email, their format is copied (jbrown@ vs jim.brown@);
+  otherwise it guesses first.last @ a cleaned-up company domain. Every proposal
+  is editable before applying, saved with an explanatory note, and marked
+  **inferred** — visible on the contact page (with a "mark verified" button) and
+  warned about in the compose window. The flag clears automatically when you
+  edit the email, when Gmail activity proves the address is real, or when a
+  merge finds a real one (real always beats inferred). No-company / no-name
+  contacts are flagged as un-inferable instead of silently skipped.
 - **“Last spoke” tracking** — syncs Gmail (last email either direction) and Google
   Calendar (last meeting you both attended) per contact, so every contact shows how
   long it's been — and the list sorts by it, longest-quiet first.
 - **Bins** — mutually exclusive buckets with an *anchor attribute*
   (e.g. “People in Vancouver”, anchored on *Vancouver*). A contact lives in exactly one bin.
 - **Groups** — free-form, non-exclusive tags inside a bin (Analysts, Associates, VPs…).
-- **Drip campaigns** — email a set of people one at a time, spaced N days apart
-  (10 people at one company probably sit next to each other — don’t blast them the
-  same morning). Templates support `{{first_name}}`, `{{company}}`, etc.
+- **Drip campaigns with mail-merge** — email a set of people one at a time, spaced
+  N days apart (10 people at one company probably sit next to each other — don’t
+  blast them the same morning). Templates take contact fields (`[first_name]`,
+  `[company]`, `{{my_name}}`) *and* custom per-person fields like `{statement}` —
+  a keyboard-only personalize step walks each recipient (Enter advances), and any
+  blank contact fields you fill get saved back to the contact. Sends land at a
+  random time inside a window you pick, in each recipient's local time (inferred
+  from their city; falls back to yours). Optional follow-up emails go out days
+  later — and are skipped automatically for anyone who already replied.
 - **AI drafting** — a personal profile page (background, goals, writing style,
   signature) feeds Claude, which drafts personalized emails per contact.
 - **Gmail integration** — everything sends from *your* Gmail via the API; every send
@@ -160,12 +179,54 @@ npm run dev             # http://localhost:5173
   **Manage locations** panel; manual picks are never overwritten. Contacts with no
   city simply stay off the map and are counted under it.
 
-## Chrome extension (future)
+## Chrome extension (in `extension/`)
 
-The architecture is already extension-ready: all data access goes through
-supabase-js (anon key + user JWT, RLS enforced) and the three edge functions
-(CORS is open). An extension would reuse the same Supabase session — e.g. capture
-a LinkedIn profile into `contacts` from a content script — with no backend changes.
+A Manifest V3 extension (plain JS, no build step) that puts Lightweight inside
+LinkedIn:
+
+- **Profile sidebar** — on any `linkedin.com/in/…` page, a floating panel shows
+  whether the person is in your contacts, their title/company on file, when you
+  last spoke, and your notes. One-click **Add to Lightweight** does a *rich*
+  capture via LinkedIn's own profile endpoints: name, current title + company
+  (from the real positions list, not headline guessing), city, country, their
+  email and website when shared with connections (email auto-bucketed
+  work/personal), Industry and School as custom categories, and an About +
+  experience + education digest saved into notes. **Update from this profile**
+  refreshes title/company and fills any blank fields — it never overwrites data
+  you already have. If the endpoints are unavailable it falls back to what's
+  visible on the page.
+- **Connections sync** — from the same panel, "Sync connections" walks your own
+  connections through your logged-in LinkedIn session, diffs everyone's current
+  title/company against your database, and shows a review list of **detected job
+  changes** (old → new, pre-checked) plus new people (unchecked) before anything
+  is written.
+
+**Install:** `chrome://extensions` → enable *Developer mode* → *Load unpacked* →
+pick the `extension/` folder. Then open the Lightweight web app while signed in —
+a bridge script hands your session to the extension automatically (the popup
+shows "connected"). Now browse LinkedIn.
+
+**Notes & caveats**
+
+- The extension shares the web app's Supabase session. If the web app ever signs
+  you out unexpectedly, just sign in again with the app open.
+- `extension/config.js` holds the Supabase URL/anon key and app URL. If you
+  deploy the app somewhere other than `localhost:5173`, update `APP_URL` and add
+  the new origin to the `content_scripts` matches in `manifest.json`.
+- Connections sync uses LinkedIn's internal (unofficial) API through your own
+  session — the same mechanism tools like Mesh/Clay use. LinkedIn can change or
+  rate-limit it at any time, and automated collection is against LinkedIn's ToS;
+  the sync is built to look and behave like a person scrolling their own
+  connections page: ~40 profiles per request with randomized 0.6–1.2 s pauses,
+  a 30 s back-off-and-retry on throttling (a second throttle stops the run but
+  keeps what was already fetched as a partial result you can still apply), a
+  hard stop on a block/challenge response, an 8-hour cooldown between runs
+  (override available), and a 3,000-connection cap per run (`MAX_CONNECTIONS`
+  and `SYNC_COOLDOWN_HOURS` in `extension/config.js`). If it ever fails
+  outright, the panel points you at the official CSV export import as the
+  fallback.
+- Profile-page scraping is best-effort: LinkedIn's DOM changes; if the headline
+  can't be read, the panel still works with what it has.
 
 ## Troubleshooting
 

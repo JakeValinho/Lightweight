@@ -196,6 +196,44 @@ export async function scanGmail(
   return agg;
 }
 
+/* ── Per-contact email history (live from Gmail) ────────────────── */
+
+export interface GmailHistoryItem {
+  id: string;
+  subject: string;
+  direction: "sent" | "received";
+  date: string; // ISO
+}
+
+/** Recent messages between you and one address, newest first. */
+export async function fetchEmailHistory(
+  token: string,
+  contactEmail: string,
+  max = 12,
+): Promise<GmailHistoryItem[]> {
+  const email = contactEmail.toLowerCase();
+  const ids = await listMessageIds(token, `from:${email} OR to:${email}`, max);
+  const items = await mapLimit(ids, 5, async (id) => {
+    const m = await gfetch(
+      token,
+      `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=Subject`,
+    );
+    const headers = new Map<string, string>(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ((m.payload?.headers ?? []) as any[]).map((h) => [String(h.name).toLowerCase(), h.value]),
+    );
+    return {
+      id,
+      subject: headers.get("subject")?.trim() || "(no subject)",
+      direction: ((m.labelIds ?? []) as string[]).includes("SENT")
+        ? ("sent" as const)
+        : ("received" as const),
+      date: new Date(Number(m.internalDate)).toISOString(),
+    };
+  });
+  return items.sort((a, b) => b.date.localeCompare(a.date));
+}
+
 /* ── Calendar scan ──────────────────────────────────────────────── */
 
 /** email → ISO date of the most recent past event you both attended. */
@@ -238,6 +276,66 @@ export async function scanCalendar(
   return last;
 }
 
+/* ── Calendar people discovery (import attendees as contacts) ───── */
+
+export interface CalendarPerson {
+  email: string;
+  name: string | null;
+  meetings: number;
+  lastMeeting: string; // ISO
+}
+
+/** Everyone you've had calendar events with, filtered to real humans. */
+export async function scanCalendarPeople(
+  token: string,
+  selfEmail: string,
+  monthsBack: number | null, // null = all time (capped at 10 years)
+): Promise<Map<string, CalendarPerson>> {
+  const self = selfEmail.toLowerCase();
+  const nowIso = new Date().toISOString();
+  const months = monthsBack ?? 120;
+  const timeMin = new Date(Date.now() - months * 30 * 86400000).toISOString();
+  const people = new Map<string, CalendarPerson>();
+
+  let pageToken: string | undefined;
+  do {
+    const params = new URLSearchParams({
+      timeMin,
+      timeMax: nowIso,
+      singleEvents: "true",
+      maxResults: "250",
+      orderBy: "startTime",
+    });
+    if (pageToken) params.set("pageToken", pageToken);
+    const data = await gfetch(token, `${CALENDAR}?${params}`);
+    for (const ev of data.items ?? []) {
+      if (ev.status === "cancelled") continue;
+      const start: string | null =
+        ev.start?.dateTime ?? (ev.start?.date ? `${ev.start.date}T12:00:00Z` : null);
+      if (!start || start > nowIso) continue;
+      for (const a of ev.attendees ?? []) {
+        const email = a.email?.toLowerCase();
+        if (!email || email === self) continue;
+        if (a.resource === true) continue; // meeting rooms etc.
+        if (/@(resource|group)\.calendar\.google\.com$/.test(email)) continue;
+        if (looksAutomated(email)) continue;
+        if (a.responseStatus === "declined") continue;
+        let p = people.get(email);
+        if (!p) {
+          p = { email, name: a.displayName ?? null, meetings: 0, lastMeeting: start };
+          people.set(email, p);
+        }
+        p.meetings++;
+        if (!p.name && a.displayName) p.name = a.displayName;
+        if (start > p.lastMeeting) p.lastMeeting = start;
+      }
+    }
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+
+  return people;
+}
+
 /* ── Applying results to the database ───────────────────────────── */
 
 export async function applyActivity(
@@ -252,12 +350,14 @@ export async function applyActivity(
   for (const c of contacts) {
     const email = c.email?.toLowerCase();
     if (!email) continue;
-    const patch: Record<string, string> = {};
+    const patch: Record<string, string | boolean> = {};
     const g = gmail?.get(email);
     if (g && (!c.last_email_at || c.last_email_at < g.lastDate)) {
       patch.last_email_at = g.lastDate;
       emailsUpdated++;
     }
+    // real mail to/from an inferred address proves it exists
+    if (g && c.email_inferred) patch.email_inferred = false;
     const meetingAt = meetings?.get(email);
     if (meetingAt && (!c.last_meeting_at || c.last_meeting_at < meetingAt)) {
       patch.last_meeting_at = meetingAt;

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Mail, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Mail, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import {
   contactName,
@@ -12,6 +12,11 @@ import {
   type Group,
 } from "../lib/types";
 import { relTime } from "../lib/time";
+import {
+  fetchEmailHistory,
+  ReauthError,
+  type GmailHistoryItem,
+} from "../lib/google-sync";
 import { useAuth } from "../hooks/useAuth";
 import { Badge, Button, Card, Field, Input, PageHeader, Select, Spinner, Textarea } from "../components/ui";
 import ComposeModal from "../components/ComposeModal";
@@ -44,12 +49,15 @@ export default function ContactDetail() {
   const [memberGroupIds, setMemberGroupIds] = useState<Set<string>>(new Set());
   const [fieldDefs, setFieldDefs] = useState<FieldDef[]>([]);
   const [history, setHistory] = useState<EmailLog[]>([]);
+  const [gmailHistory, setGmailHistory] = useState<GmailHistoryItem[] | null>(null);
+  const [historyNote, setHistoryNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showCompose, setShowCompose] = useState(false);
   const [newFieldLabel, setNewFieldLabel] = useState("");
+  const originalEmail = useRef<string | null>(null);
 
   async function load() {
     if (!id) return;
@@ -62,6 +70,7 @@ export default function ContactDetail() {
       supabase.from("email_log").select("*").eq("contact_id", id).order("sent_at", { ascending: false }).limit(20),
     ]);
     setContact((c.data as Contact) ?? null);
+    originalEmail.current = (c.data as Contact | null)?.email ?? null;
     setBins((b.data as Bin[]) ?? []);
     setGroups((g.data as Group[]) ?? []);
     setMemberGroupIds(new Set((m.data ?? []).map((r) => r.group_id as string)));
@@ -74,6 +83,34 @@ export default function ContactDetail() {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // Live email history straight from Gmail (both directions)
+  useEffect(() => {
+    const email = contact?.email;
+    const token = session?.provider_token;
+    if (!email) return;
+    if (!token) {
+      setHistoryNote("Sign in with Google again to see live Gmail history.");
+      return;
+    }
+    let cancelled = false;
+    fetchEmailHistory(token, email)
+      .then((items) => {
+        if (!cancelled) setGmailHistory(items);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setHistoryNote(
+          e instanceof ReauthError
+            ? "Sign in with Google again to see live Gmail history."
+            : "Couldn't load Gmail history right now.",
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contact?.email, session?.provider_token]);
 
   const binGroups = useMemo(
     () => groups.filter((g) => g.bin_id === contact?.bin_id),
@@ -94,12 +131,17 @@ export default function ContactDetail() {
     if (!contact) return;
     setSaving(true);
     setError(null);
+    const newEmail = contact.email?.trim().toLowerCase() || null;
+    // typing a different email (or clearing it) counts as human verification
+    const emailInferred =
+      newEmail && newEmail === originalEmail.current ? contact.email_inferred : false;
     const { error: err } = await supabase
       .from("contacts")
       .update({
         first_name: contact.first_name || null,
         last_name: contact.last_name || null,
-        email: contact.email?.trim().toLowerCase() || null,
+        email: newEmail,
+        email_inferred: emailInferred,
         phone: contact.phone || null,
         email_work: contact.email_work?.trim().toLowerCase() || null,
         email_personal: contact.email_personal?.trim().toLowerCase() || null,
@@ -118,7 +160,17 @@ export default function ContactDetail() {
       .eq("id", contact.id);
     setSaving(false);
     if (err) setError(err.message);
-    else setSavedAt(Date.now());
+    else {
+      setSavedAt(Date.now());
+      originalEmail.current = newEmail;
+      setContact({ ...contact, email: newEmail, email_inferred: emailInferred });
+    }
+  }
+
+  async function markEmailVerified() {
+    if (!contact) return;
+    await supabase.from("contacts").update({ email_inferred: false }).eq("id", contact.id);
+    setContact({ ...contact, email_inferred: false });
   }
 
   async function toggleGroup(groupId: string) {
@@ -201,6 +253,17 @@ export default function ContactDetail() {
         <div className="space-y-4 lg:col-span-2">
           <Card className="p-4">
             <h2 className="mb-3 text-sm font-semibold text-slate-700">Details</h2>
+            {contact.email_inferred && contact.email && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+                <span className="text-sm text-amber-800">
+                  <span className="font-semibold">Inferred email</span> — {contact.email} was
+                  generated from their name + company and may not be real.
+                </span>
+                <Button variant="secondary" onClick={() => void markEmailVerified()}>
+                  <ShieldCheck className="h-4 w-4" /> Mark verified
+                </Button>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               {STANDARD_FIELDS.map((f) => (
                 <Field key={f.key} label={f.label}>
@@ -346,22 +409,39 @@ export default function ContactDetail() {
 
           <Card className="p-4">
             <h2 className="mb-3 text-sm font-semibold text-slate-700">Email history</h2>
-            {history.length === 0 ? (
-              <p className="text-sm text-slate-400">Nothing sent yet.</p>
-            ) : (
+            {gmailHistory && gmailHistory.length > 0 ? (
               <ul className="space-y-2.5">
-                {history.map((h) => (
-                  <li key={h.id} className="text-sm">
+                {gmailHistory.map((m) => (
+                  <li key={m.id} className="text-sm">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-medium text-slate-700">{h.subject}</span>
-                      {h.campaign_id && <Badge color="blue">drip</Badge>}
+                      <span className="truncate font-medium text-slate-700">{m.subject}</span>
+                      <Badge color={m.direction === "sent" ? "blue" : "slate"}>
+                        {m.direction}
+                      </Badge>
                     </div>
                     <div className="text-xs text-slate-400">
-                      {new Date(h.sent_at).toLocaleString()}
+                      {new Date(m.date).toLocaleString()}
                     </div>
                   </li>
                 ))}
               </ul>
+            ) : gmailHistory ? (
+              <p className="text-sm text-slate-400">
+                No Gmail conversations found with {contact.email}.
+              </p>
+            ) : !contact.email ? (
+              <p className="text-sm text-slate-400">Add an email to see history.</p>
+            ) : historyNote ? (
+              <p className="text-sm text-slate-400">{historyNote}</p>
+            ) : (
+              <p className="text-sm text-slate-400">Loading from Gmail…</p>
+            )}
+
+            {history.length > 0 && (
+              <p className="mt-3 border-t border-slate-100 pt-2 text-xs text-slate-400">
+                {history.length} sent through the app
+                {history.some((h) => h.campaign_id) && " (incl. drip sends)"}.
+              </p>
             )}
           </Card>
         </div>

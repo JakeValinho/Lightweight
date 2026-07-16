@@ -9,6 +9,7 @@ import {
   type CampaignStatus,
   type RecipientStatus,
 } from "../lib/types";
+import { minutesToLabel } from "../lib/schedule";
 import { Badge, Button, Card, Field, Input, PageHeader, Spinner, Textarea } from "../components/ui";
 
 const recipientColor: Record<RecipientStatus, "slate" | "green" | "red" | "amber"> = {
@@ -170,6 +171,13 @@ export default function CampaignDetail() {
             Drafts never send — activate when the message is ready.
           </span>
         )}
+        <span className="text-xs text-slate-400">
+          Sends {minutesToLabel(campaign.send_window_start ?? 540)}–
+          {minutesToLabel(campaign.send_window_end ?? 660)}
+          {campaign.use_recipient_timezone ? ", recipient's local time" : ", your local time"}
+          {(campaign.follow_ups?.length ?? 0) > 0 &&
+            ` · ${campaign.follow_ups.length} follow-up${campaign.follow_ups.length === 1 ? "" : "s"} (skipped if they reply)`}
+        </span>
         {notice && <span className="text-sm font-medium text-emerald-600">{notice}</span>}
         {error && <span className="text-sm text-red-600">{error}</span>}
       </div>
@@ -192,7 +200,7 @@ export default function CampaignDetail() {
             </Field>
             <Field
               label="Body"
-              hint="{{first_name}} {{company}} {{title}} {{city}} {{my_name}} … filled per recipient."
+              hint="[first_name] [name] [company] [title] [city] {{my_name}} … filled per recipient; custom {fields} use each person's saved values."
             >
               <Textarea
                 rows={10}
@@ -231,6 +239,7 @@ export default function CampaignDetail() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {r.stage > 0 && <Badge color="amber">follow-up {r.stage}</Badge>}
                     <Badge color={recipientColor[r.status]}>{r.status}</Badge>
                     {r.status === "pending" && (
                       <button

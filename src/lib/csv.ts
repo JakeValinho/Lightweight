@@ -22,6 +22,19 @@ export type ContactFieldKey = (typeof CONTACT_FIELDS)[number]["key"];
 export type ColumnTarget = ContactFieldKey | "custom" | "";
 
 const HEADER_ALIASES: Record<string, ContactFieldKey> = {
+  // Google Contacts CSV export
+  "organization 1 - name": "company",
+  "organization 1 - title": "title",
+  "address 1 - city": "city",
+  "website 1 - value": "website",
+  // Outlook CSV export ("job title" is already aliased below)
+  "e-mail address": "email",
+  "mobile phone": "phone",
+  "business city": "city",
+  "home city": "city",
+  "business country/region": "country",
+  "home country/region": "country",
+  "web page": "website",
   "first name": "first_name",
   firstname: "first_name",
   "given name": "first_name",
@@ -74,11 +87,29 @@ const HEADER_ALIASES: Record<string, ContactFieldKey> = {
   note: "notes",
 };
 
-export function guessMapping(headers: string[]): Record<string, ColumnTarget> {
+export function guessMapping(
+  headers: string[],
+  overrides: Record<string, ColumnTarget> = {},
+): Record<string, ColumnTarget> {
   const mapping: Record<string, ColumnTarget> = {};
   const used = new Set<ContactFieldKey>();
   for (const header of headers) {
     const normalized = header.trim().toLowerCase();
+    // Preset overrides win — they can also force "skip" ("") or "custom"
+    if (normalized in overrides) {
+      const target = overrides[normalized];
+      if (target === "" || target === "custom") {
+        mapping[header] = target;
+        continue;
+      }
+      if (!used.has(target)) {
+        mapping[header] = target;
+        used.add(target);
+        continue;
+      }
+      mapping[header] = "";
+      continue;
+    }
     const direct = HEADER_ALIASES[normalized];
     const field =
       direct ??
@@ -92,3 +123,70 @@ export function guessMapping(headers: string[]): Record<string, ColumnTarget> {
   }
   return mapping;
 }
+
+/* ── Guided import presets (Outlook / LinkedIn exports) ─────────── */
+
+export interface CsvPreset {
+  id: "csv" | "linkedin" | "outlook";
+  title: string;
+  source: "csv" | "linkedin" | "outlook";
+  instructions: string[];
+  aliases: Record<string, ColumnTarget>;
+  note?: string;
+  /** Match rows to existing contacts and refresh title/company instead of skipping. */
+  updateExisting?: boolean;
+}
+
+export const CSV_PRESETS: Record<CsvPreset["id"], CsvPreset> = {
+  csv: {
+    id: "csv",
+    title: "Import contacts from CSV",
+    source: "csv",
+    instructions: [],
+    aliases: {},
+  },
+  linkedin: {
+    id: "linkedin",
+    title: "Import LinkedIn connections",
+    source: "linkedin",
+    instructions: [
+      "On LinkedIn: Me → Settings & Privacy → Data privacy → Get a copy of your data.",
+      "Choose “Want something in particular?”, tick Connections, and request the archive.",
+      "LinkedIn emails you a download link (usually within ~10 minutes) — unzip it.",
+      "Upload the Connections.csv file below.",
+    ],
+    note: "LinkedIn only includes an email when that connection chose to share it — names, companies and positions come through for everyone. Re-import a fresh export any time: people you already have get their job title and company updated instead of being skipped.",
+    updateExisting: true,
+    aliases: {
+      url: "linkedin_url", // in this file the URL column is their profile link
+      "email address": "email",
+      position: "title",
+      "connected on": "custom", // kept as a custom category
+      company: "company",
+    },
+  },
+  outlook: {
+    id: "outlook",
+    title: "Import Outlook contacts",
+    source: "outlook",
+    instructions: [
+      "Go to outlook.com (or outlook.office.com) and open People.",
+      "Click Manage contacts → Export contacts, choose All contacts, and Export.",
+      "Upload the downloaded CSV below.",
+    ],
+    aliases: {
+      title: "", // Outlook's “Title” is Mr/Ms — not a job title
+      "e-mail address": "email",
+      "e-mail 2 address": "",
+      "e-mail 3 address": "",
+      "job title": "title",
+      "business phone": "phone_work",
+      "home phone": "phone_personal",
+      "mobile phone": "phone",
+      "business city": "city",
+      "home city": "city",
+      "web page": "website",
+      notes: "notes",
+    },
+  },
+};

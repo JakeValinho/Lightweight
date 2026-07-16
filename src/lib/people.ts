@@ -46,6 +46,11 @@ export function guessEmailType(email: string): "work" | "personal" {
   return FREEMAIL_DOMAINS.has(domain) ? "personal" : "work";
 }
 
+/** A gmail.com address teaches you nothing about a company's email format. */
+export function isFreemailDomain(domain: string): boolean {
+  return FREEMAIL_DOMAINS.has(domain.toLowerCase());
+}
+
 /**
  * "jake.valinho@x.com" / "jake_valinho99@x.com" / "jake-valinho@x.com"
  * → { first: "Jake", last: "Valinho" }. Only fires when the local part
