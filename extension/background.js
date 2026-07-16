@@ -64,13 +64,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       switch (msg.type) {
         case "session.capture": {
           if (msg.session?.access_token && msg.session?.refresh_token) {
-            await chrome.storage.local.set({ session: msg.session });
+            await chrome.storage.local.set({ session: msg.session, capturedAt: Date.now() });
           }
           return { ok: true };
         }
         case "status": {
           const session = await getSession();
-          return { ok: true, connected: !!session, email: session?.user?.email ?? null };
+          const { capturedAt } = await chrome.storage.local.get("capturedAt");
+          return {
+            ok: true,
+            connected: !!session,
+            email: session?.user?.email ?? null,
+            capturedAt: capturedAt ?? null,
+          };
         }
         case "contacts.list": {
           const data = await sb("GET", `contacts?select=${CONTACT_COLUMNS}&limit=5000`);

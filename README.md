@@ -239,6 +239,7 @@ shows "connected"). Now browse LinkedIn.
 | AI draft returns an error | Check `ANTHROPIC_API_KEY` secret and function logs (`supabase functions logs draft-email`). |
 | Drips not sending | Is the campaign **active**? Is cron scheduled? Try **Process due now** and check `supabase functions logs process-campaigns`. |
 | “Scan Gmail” / “Sync activity” asks to reconnect | The read scopes were added after your last sign-in — sign in with Google again and approve them. |
+| Extension says “not connected” after signing in | Refresh the Lightweight tab — tabs opened before the extension was installed/reloaded aren't bridged. The tab's console logs “session captured” when the handoff works. Then “Check again” in the popup. |
 | Gmail scan misses someone | Only recent mail is scanned (~300 sent + ~300 inbox). Email them once and rescan, or add them manually. |
 | A city landed in the wrong place on the map | Map → **Manage locations** → pick the right candidate or search for it. |
 | Contacts missing from the map | They have no city, or their city couldn’t be matched — the note under the map counts both, and “fix locations” opens the panel. |

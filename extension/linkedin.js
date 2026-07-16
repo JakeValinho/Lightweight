@@ -398,8 +398,11 @@ async function render() {
   const status = await msg({ type: "status" });
   if (!status?.ok || !status.connected) {
     el.innerHTML = `
-      <p class="lw-muted">Not connected. Open Lightweight while signed in, then come back.</p>
-      <a class="lw-btn" href="${CFG.APP_URL}" target="_blank">Open Lightweight</a>`;
+      <p class="lw-muted">Not connected. Open Lightweight signed in, <b>refresh that tab</b>
+      (tabs opened before the extension loaded aren't bridged), then reopen this panel.</p>
+      <a class="lw-btn" href="${CFG.APP_URL}" target="_blank">Open Lightweight</a>
+      <button class="lw-btn lw-btn-2nd" id="lw-recheck">Check again</button>`;
+    el.querySelector("#lw-recheck")?.addEventListener("click", () => void render());
     return;
   }
   const slug = slugFromUrl(location.href);

@@ -3,6 +3,7 @@ import {
   CalendarDays,
   Clock,
   Download,
+  Linkedin,
   Mail,
   RefreshCw,
   Send,
@@ -198,6 +199,32 @@ export default function SettingsPage() {
               {syncMsg && <span className="text-sm text-slate-500">{syncMsg}</span>}
             </div>
           )}
+        </SettingCard>
+
+        <SettingCard icon={Linkedin} tint="bg-sky-100 text-sky-700" title="LinkedIn">
+          <p className="mb-2 text-sm text-slate-500">
+            There's no "log in with LinkedIn" — their API doesn't expose connections to any
+            app. Instead, the <span className="font-medium">Chrome extension</span> works
+            through your normal linkedin.com login:
+          </p>
+          <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600">
+            <li>
+              <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">chrome://extensions</code>{" "}
+              → Developer mode → <span className="font-medium">Load unpacked</span> → the
+              project's <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">extension/</code> folder.
+            </li>
+            <li>Open this app while signed in (the extension picks up your session).</li>
+            <li>
+              Browse linkedin.com — the blue <span className="font-medium">L</span> button
+              (bottom-right) adds people from profiles and syncs your connections to catch
+              job changes.
+            </li>
+          </ol>
+          <p className="mt-2 text-xs text-slate-400">
+            No LinkedIn login for the extension either — being signed into linkedin.com in
+            Chrome is the whole requirement. You can also import a LinkedIn export file:
+            Contacts → Import → LinkedIn export.
+          </p>
         </SettingCard>
 
         <SettingCard icon={Clock} tint="bg-amber-100 text-amber-600" title="Scheduled sending">

@@ -15,7 +15,7 @@
       "run_at": "document_idle"
     },
     {
-      "matches": ["http://localhost:5173/*"],
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
       "js": ["app-bridge.js"],
       "run_at": "document_idle"
     }
