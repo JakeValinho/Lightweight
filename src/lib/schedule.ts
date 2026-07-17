@@ -1,6 +1,7 @@
 // Send scheduling: random times inside a window, in a chosen IANA timezone.
 // Recipient timezones are inferred from their city (same geocoder that
 // powers the map) — no manual timezone entry, ever.
+import { fetchAll } from "./fetchAll";
 import { supabase } from "./supabase";
 import { normalizeCityKey } from "./geocode";
 import type { CityLocation, Contact } from "./types";
@@ -96,10 +97,8 @@ export function minutesToLabel(min: number): string {
 export async function resolveContactTimezones(
   contacts: Contact[],
 ): Promise<Map<string, string | null>> {
-  const { data } = await supabase.from("city_locations").select("*");
-  const locations = new Map(
-    (((data as CityLocation[]) ?? []).map((l) => [l.city, l]) as [string, CityLocation][]),
-  );
+  const data = await fetchAll<CityLocation>("city_locations", "*", { order: "city" });
+  const locations = new Map(data.map((l) => [l.city, l] as [string, CityLocation]));
 
   const tzByCity = new Map<string, string | null>();
   const result = new Map<string, string | null>();

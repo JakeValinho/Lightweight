@@ -4,16 +4,11 @@ import { MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from "re
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { MapPin } from "lucide-react";
+import { fetchAll } from "../lib/fetchAll";
+import { useStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
 import { normalizeCityKey, resolveCity } from "../lib/geocode";
-import {
-  contactName,
-  type Bin,
-  type CityLocation,
-  type Contact,
-  type ContactGroup,
-  type Group,
-} from "../lib/types";
+import { contactName, type CityLocation, type Contact } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { Button, PageHeader, Select, Spinner } from "../components/ui";
 import ManageLocationsModal from "../components/ManageLocationsModal";
@@ -39,12 +34,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export default function MapPage() {
   const { session } = useAuth();
 
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [bins, setBins] = useState<Bin[]>([]);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [memberships, setMemberships] = useState<ContactGroup[]>([]);
+  const { contacts, bins, groups, memberships, loaded } = useStore();
   const [locations, setLocations] = useState<Map<string, CityLocation>>(new Map());
-  const [loading, setLoading] = useState(true);
+  const [locationsLoaded, setLocationsLoaded] = useState(false);
   const [geocoding, setGeocoding] = useState<{ done: number; total: number } | null>(null);
 
   const [company, setCompany] = useState("");
@@ -53,26 +45,15 @@ export default function MapPage() {
   const [showManage, setShowManage] = useState(false);
 
   async function loadLocations() {
-    const { data } = await supabase.from("city_locations").select("*");
-    setLocations(new Map(((data as CityLocation[]) ?? []).map((l) => [l.city, l])));
+    const data = await fetchAll<CityLocation>("city_locations", "*", { order: "city" });
+    setLocations(new Map(data.map((l) => [l.city, l])));
   }
 
   useEffect(() => {
-    Promise.all([
-      supabase.from("contacts").select("*"),
-      supabase.from("bins").select("*").order("created_at"),
-      supabase.from("groups").select("*").order("created_at"),
-      supabase.from("contact_groups").select("*"),
-      supabase.from("city_locations").select("*"),
-    ]).then(([c, b, g, m, l]) => {
-      setContacts((c.data as Contact[]) ?? []);
-      setBins((b.data as Bin[]) ?? []);
-      setGroups((g.data as Group[]) ?? []);
-      setMemberships((m.data as ContactGroup[]) ?? []);
-      setLocations(new Map(((l.data as CityLocation[]) ?? []).map((r) => [r.city, r])));
-      setLoading(false);
-    });
+    void loadLocations().then(() => setLocationsLoaded(true));
   }, []);
+
+  const loading = !loaded || !locationsLoaded;
 
   // Geocode any cities we haven't seen before. Runs once per new city,
   // results are cached in city_locations — so this is usually a no-op.

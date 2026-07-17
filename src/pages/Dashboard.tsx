@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { useStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
-import { contactName, type Campaign, type Contact, type EmailLog } from "../lib/types";
+import { contactName, type Campaign, type EmailLog } from "../lib/types";
 import { Card, PageHeader, Spinner } from "../components/ui";
 
 interface UpcomingSend {
@@ -12,17 +13,17 @@ interface UpcomingSend {
 }
 
 export default function Dashboard() {
-  const [contacts, setContacts] = useState<Pick<Contact, "id" | "company" | "city" | "last_contacted_at">[]>([]);
+  const { contacts, loaded } = useStore();
   const [recentEmails, setRecentEmails] = useState<EmailLog[]>([]);
   const [emails30d, setEmails30d] = useState(0);
   const [campaigns, setCampaigns] = useState<Pick<Campaign, "id" | "status">[]>([]);
   const [upcoming, setUpcoming] = useState<UpcomingSend[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [restLoading, setRestLoading] = useState(true);
+  const loading = !loaded || restLoading;
 
   useEffect(() => {
     const since = new Date(Date.now() - 30 * 86400000).toISOString();
     Promise.all([
-      supabase.from("contacts").select("id, company, city, last_contacted_at"),
       supabase.from("email_log").select("*").order("sent_at", { ascending: false }).limit(8),
       supabase.from("email_log").select("id", { count: "exact", head: true }).gte("sent_at", since),
       supabase.from("campaigns").select("id, status"),
@@ -33,13 +34,12 @@ export default function Dashboard() {
         .eq("campaign.status", "active")
         .order("scheduled_at", { ascending: true })
         .limit(5),
-    ]).then(([c, recent, count30, camps, up]) => {
-      setContacts((c.data as typeof contacts) ?? []);
+    ]).then(([recent, count30, camps, up]) => {
       setRecentEmails((recent.data as EmailLog[]) ?? []);
       setEmails30d(count30.count ?? 0);
       setCampaigns((camps.data as typeof campaigns) ?? []);
       setUpcoming((up.data as unknown as UpcomingSend[]) ?? []);
-      setLoading(false);
+      setRestLoading(false);
     });
   }, []);
 

@@ -79,7 +79,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           };
         }
         case "contacts.list": {
-          const data = await sb("GET", `contacts?select=${CONTACT_COLUMNS}&limit=5000`);
+          // Supabase caps each request at 1000 rows — page through by id
+          const data = [];
+          for (let offset = 0; ; offset += 1000) {
+            const page = await sb(
+              "GET",
+              `contacts?select=${CONTACT_COLUMNS}&order=id.asc&limit=1000&offset=${offset}`,
+            );
+            data.push(...(page ?? []));
+            if (!page || page.length < 1000) break;
+          }
           return { ok: true, data };
         }
         case "contacts.update": {

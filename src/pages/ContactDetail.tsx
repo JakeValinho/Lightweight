@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Mail, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { invalidateStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
 import {
   contactName,
@@ -164,6 +165,7 @@ export default function ContactDetail() {
       setSavedAt(Date.now());
       originalEmail.current = newEmail;
       setContact({ ...contact, email: newEmail, email_inferred: emailInferred });
+      void invalidateStore();
     }
   }
 
@@ -171,6 +173,7 @@ export default function ContactDetail() {
     if (!contact) return;
     await supabase.from("contacts").update({ email_inferred: false }).eq("id", contact.id);
     setContact({ ...contact, email_inferred: false });
+    void invalidateStore();
   }
 
   async function toggleGroup(groupId: string) {
@@ -192,6 +195,7 @@ export default function ContactDetail() {
       });
     }
     setMemberGroupIds(next);
+    void invalidateStore();
   }
 
   async function addCustomField() {
@@ -209,6 +213,7 @@ export default function ContactDetail() {
     if (!contact) return;
     if (!confirm(`Delete ${contactName(contact)}? This can't be undone.`)) return;
     await supabase.from("contacts").delete().eq("id", contact.id);
+    void invalidateStore();
     navigate("/contacts");
   }
 

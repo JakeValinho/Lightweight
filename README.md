@@ -174,6 +174,16 @@ npm run dev             # http://localhost:5173
   contact's notes as `From email signature (their@email)` so you always know the
   source. Fax numbers, dates, and company/credential lines ("Jane Doe, MD") are
   recognized and skipped.
+- **Large networks are fully loaded — and cached.** Supabase returns at most
+  1,000 rows per request; every read of a table that can outgrow that (contacts,
+  group memberships, campaign recipients, email log) pages through in 1,000-row
+  chunks, so 3,000+ contacts show up everywhere — lists, dashboard counts, the
+  map, import dedupe, and the Chrome extension. Contacts, bins, groups and
+  memberships load once into a shared in-memory cache; switching pages renders
+  instantly from it. Every write in the app refreshes the cache immediately,
+  and a background refresh runs when it's over a minute old (so contacts added
+  by the Chrome extension appear without a reload). Import dedupe and Settings
+  sync/export still read the database directly — correctness over speed there.
 - **Activity sync is read-only and client-side.** “Sync activity” reads recent
   Gmail headers (never bodies) and Calendar events in your browser using your
   login token, then writes only two timestamps per contact: `last_email_at` and
