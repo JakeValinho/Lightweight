@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { fetchAll } from "../lib/fetchAll";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../hooks/useAuth";
 import { guessEmailType, guessNameFromEmail } from "../lib/people";
@@ -77,9 +78,9 @@ export default function GoogleImportModal({
         pageToken = data.nextPageToken;
       } while (pageToken);
 
-      const { data: existing } = await supabase.from("contacts").select("email");
+      const existing = await fetchAll<{ email: string | null }>("contacts", "email");
       const existingEmails = new Set(
-        (existing ?? []).map((c) => c.email?.toLowerCase()).filter(Boolean),
+        existing.map((c) => c.email?.toLowerCase()).filter(Boolean),
       );
 
       const seen = new Set<string>();

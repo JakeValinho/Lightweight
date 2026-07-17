@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Mail, Plus, Trash2 } from "lucide-react";
+import { fetchAll } from "../lib/fetchAll";
+import { invalidateStore, useStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
 import {
   contactName,
-  type Bin,
   type Campaign,
   type CampaignRecipient,
   type CampaignStatus,
   type Contact,
-  type ContactGroup,
   type FollowUp,
-  type Group,
   type Profile,
 } from "../lib/types";
 import {
@@ -47,10 +46,13 @@ export default function Campaigns() {
   async function load() {
     const [c, r] = await Promise.all([
       supabase.from("campaigns").select("*").order("created_at", { ascending: false }),
-      supabase.from("campaign_recipients").select("campaign_id, status"),
+      fetchAll<Pick<CampaignRecipient, "campaign_id" | "status">>(
+        "campaign_recipients",
+        "campaign_id, status",
+      ),
     ]);
     setCampaigns((c.data as Campaign[]) ?? []);
-    setRecipients((r.data as Pick<CampaignRecipient, "campaign_id" | "status">[]) ?? []);
+    setRecipients(r);
     setLoading(false);
   }
 
@@ -208,12 +210,16 @@ function NewCampaignModal({
   const { session } = useAuth();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
 
-  // step 1: pick recipients
-  const [contacts, setContacts] = useState<Contact[]>([]);
+  // step 1: pick recipients — contact data comes from the shared cache
+  const { contacts: allContacts, bins, groups, memberships } = useStore();
+  const contacts = useMemo(
+    () =>
+      allContacts
+        .filter((c) => c.email)
+        .sort((x, y) => (x.first_name ?? "").localeCompare(y.first_name ?? "")),
+    [allContacts],
+  );
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [bins, setBins] = useState<Bin[]>([]);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [memberships, setMemberships] = useState<ContactGroup[]>([]);
   const [binId, setBinId] = useState("");
   const [groupId, setGroupId] = useState("");
   const [company, setCompany] = useState("");
@@ -245,19 +251,11 @@ function NewCampaignModal({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([
-      supabase.from("contacts").select("*").not("email", "is", null).order("first_name"),
-      supabase.from("bins").select("*").order("created_at"),
-      supabase.from("groups").select("*").order("created_at"),
-      supabase.from("contact_groups").select("*"),
-      supabase.from("profiles").select("*").maybeSingle(),
-    ]).then(([c, b, g, m, p]) => {
-      setContacts((c.data as Contact[]) ?? []);
-      setBins((b.data as Bin[]) ?? []);
-      setGroups((g.data as Group[]) ?? []);
-      setMemberships((m.data as ContactGroup[]) ?? []);
-      setProfile((p.data as Profile) ?? null);
-    });
+    supabase
+      .from("profiles")
+      .select("*")
+      .maybeSingle()
+      .then(({ data }) => setProfile((data as Profile) ?? null));
   }, []);
 
   const groupMembers = useMemo(() => {
@@ -472,6 +470,7 @@ function NewCampaignModal({
         const { error: rErr } = await supabase.from("campaign_recipients").insert(rows);
         if (rErr) throw new Error(rErr.message);
       }
+      void invalidateStore(); // blank-filled fields were saved onto contacts
       onCreated(campaign.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create campaign");

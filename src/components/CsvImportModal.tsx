@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import Papa from "papaparse";
 import { FileDown, Upload } from "lucide-react";
+import { fetchAll } from "../lib/fetchAll";
 import { supabase } from "../lib/supabase";
 import {
   CONTACT_FIELDS,
@@ -120,11 +121,13 @@ export default function CsvImportModal({
     setBusy(true);
     setError(null);
     try {
-      // Existing contacts — for dedupe, and (LinkedIn) in-place updates
-      const { data: existingData } = await supabase
-        .from("contacts")
-        .select("id, email, first_name, last_name, linkedin_url, title, company");
-      const existing = (existingData ?? []) as ExistingContact[];
+      // Existing contacts — for dedupe, and (LinkedIn) in-place updates.
+      // Paged fetch: a single select caps at 1000 rows, which would make
+      // re-imports duplicate everyone past the first thousand.
+      const existing = await fetchAll<ExistingContact>(
+        "contacts",
+        "id, email, first_name, last_name, linkedin_url, title, company",
+      );
       const existingEmails = new Set(
         existing.map((c) => c.email?.toLowerCase()).filter(Boolean),
       );

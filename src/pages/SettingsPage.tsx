@@ -10,6 +10,8 @@ import {
   ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
+import { fetchAll } from "../lib/fetchAll";
+import { invalidateStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../hooks/useAuth";
 import { ReauthError, syncActivity } from "../lib/google-sync";
@@ -74,13 +76,14 @@ export default function SettingsPage() {
     setSyncMsg("Syncing…");
     setSyncNeedsReauth(false);
     try {
-      const { data } = await supabase.from("contacts").select("*");
-      const res = await syncActivity(session, (data as Contact[]) ?? [], (p) =>
+      const data = await fetchAll<Contact>("contacts");
+      const res = await syncActivity(session, data, (p) =>
         setSyncMsg(`Reading mail… ${p.done}/${p.total}`),
       );
       setSyncMsg(
         `Done — updated ${res.emailsUpdated} email dates and ${res.meetingsUpdated} meeting dates.`,
       );
+      void invalidateStore(); // pages cache contacts — pick up the new dates
       const { data: s } = await supabase.from("sync_state").select("*").maybeSingle();
       setSyncState((s as SyncState) ?? null);
     } catch (e) {
@@ -98,24 +101,24 @@ export default function SettingsPage() {
   async function exportData() {
     setExporting(true);
     const [contacts, bins, groups, memberships, campaigns, log] = await Promise.all([
-      supabase.from("contacts").select("*"),
+      fetchAll("contacts"),
       supabase.from("bins").select("*"),
       supabase.from("groups").select("*"),
-      supabase.from("contact_groups").select("*"),
+      fetchAll("contact_groups", "*", { order: "contact_id" }),
       supabase.from("campaigns").select("*"),
-      supabase.from("email_log").select("*"),
+      fetchAll("email_log"),
     ]);
     const blob = new Blob(
       [
         JSON.stringify(
           {
             exported_at: new Date().toISOString(),
-            contacts: contacts.data,
+            contacts,
             bins: bins.data,
             groups: groups.data,
-            contact_groups: memberships.data,
+            contact_groups: memberships,
             campaigns: campaigns.data,
-            email_log: log.data,
+            email_log: log,
           },
           null,
           2,

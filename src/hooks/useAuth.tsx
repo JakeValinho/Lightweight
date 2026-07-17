@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
+import { clearStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
 
 // Extra scopes: send + read Gmail, read Google Contacts, read Calendar.
@@ -37,6 +38,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
       setSession(next);
+      // signed out (or session lost) — drop cached rows so nothing leaks
+      if (!next) clearStore();
       // Google only returns a refresh token on the consent screen; stash it
       // so edge functions can send Gmail in the background (drip campaigns).
       if (next?.provider_refresh_token && next.user) {

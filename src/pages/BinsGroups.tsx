@@ -1,36 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Anchor, Pencil, Plus, Trash2 } from "lucide-react";
+import { invalidateStore, useStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
-import type { Bin, Contact, ContactGroup, Group } from "../lib/types";
+import type { Bin, Group } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Spinner, Textarea } from "../components/ui";
 
 export default function BinsGroups() {
   const { session } = useAuth();
-  const [bins, setBins] = useState<Bin[]>([]);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [contacts, setContacts] = useState<Pick<Contact, "id" | "bin_id">[]>([]);
-  const [memberships, setMemberships] = useState<ContactGroup[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { bins, groups, contacts, memberships, loaded } = useStore();
   const [editBin, setEditBin] = useState<Bin | "new" | null>(null);
-
-  async function load() {
-    const [b, g, c, m] = await Promise.all([
-      supabase.from("bins").select("*").order("created_at"),
-      supabase.from("groups").select("*").order("created_at"),
-      supabase.from("contacts").select("id, bin_id"),
-      supabase.from("contact_groups").select("*"),
-    ]);
-    setBins((b.data as Bin[]) ?? []);
-    setGroups((g.data as Group[]) ?? []);
-    setContacts((c.data as Pick<Contact, "id" | "bin_id">[]) ?? []);
-    setMemberships((m.data as ContactGroup[]) ?? []);
-    setLoading(false);
-  }
-
-  useEffect(() => {
-    void load();
-  }, []);
 
   const binCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -54,7 +33,7 @@ export default function BinsGroups() {
     )
       return;
     await supabase.from("bins").delete().eq("id", bin.id);
-    await load();
+    await invalidateStore();
   }
 
   async function addGroup(binId: string, name: string) {
@@ -64,16 +43,16 @@ export default function BinsGroups() {
       bin_id: binId,
       name: name.trim(),
     });
-    await load();
+    await invalidateStore();
   }
 
   async function deleteGroup(g: Group) {
     if (!confirm(`Delete group "${g.name}"? Contacts stay; the tag is removed.`)) return;
     await supabase.from("groups").delete().eq("id", g.id);
-    await load();
+    await invalidateStore();
   }
 
-  if (loading) return <Spinner label="Loading…" />;
+  if (!loaded) return <Spinner label="Loading…" />;
 
   const unbinned = contacts.filter((c) => !c.bin_id).length;
 
@@ -130,7 +109,7 @@ export default function BinsGroups() {
           onClose={() => setEditBin(null)}
           onSaved={() => {
             setEditBin(null);
-            void load();
+            void invalidateStore();
           }}
         />
       )}

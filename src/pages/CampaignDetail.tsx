@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { fetchAll } from "../lib/fetchAll";
 import { callFunction, supabase } from "../lib/supabase";
 import {
   contactName,
@@ -35,14 +36,12 @@ export default function CampaignDetail() {
     if (!id) return;
     const [c, r] = await Promise.all([
       supabase.from("campaigns").select("*").eq("id", id).maybeSingle(),
-      supabase
-        .from("campaign_recipients")
-        .select("*, contact:contacts(*)")
-        .eq("campaign_id", id)
-        .order("position"),
+      fetchAll<CampaignRecipient>("campaign_recipients", "*, contact:contacts(*)", {
+        modify: (q) => q.eq("campaign_id", id),
+      }),
     ]);
     setCampaign((c.data as Campaign) ?? null);
-    setRecipients((r.data as CampaignRecipient[]) ?? []);
+    setRecipients(r.sort((a, b) => a.position - b.position));
     setLoading(false);
   }
 

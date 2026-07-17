@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowUpDown,
@@ -19,15 +19,9 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { invalidateStore, useStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
-import {
-  contactName,
-  lastInteraction,
-  type Bin,
-  type Contact,
-  type ContactGroup,
-  type Group,
-} from "../lib/types";
+import { contactName, lastInteraction, type Bin, type Contact } from "../lib/types";
 import { relTime } from "../lib/time";
 import { guessEmailType } from "../lib/people";
 import { CSV_PRESETS, type CsvPreset } from "../lib/csv";
@@ -48,11 +42,7 @@ export default function Contacts() {
   const { session, signInWithGoogle } = useAuth();
   const navigate = useNavigate();
 
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [bins, setBins] = useState<Bin[]>([]);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [memberships, setMemberships] = useState<ContactGroup[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { contacts, bins, groups, memberships, loaded } = useStore();
 
   const [q, setQ] = useState("");
   const [company, setCompany] = useState("");
@@ -78,24 +68,6 @@ export default function Contacts() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncNeedsReauth, setSyncNeedsReauth] = useState(false);
 
-  async function load() {
-    const [c, b, g, m] = await Promise.all([
-      supabase.from("contacts").select("*").order("created_at", { ascending: false }),
-      supabase.from("bins").select("*").order("created_at"),
-      supabase.from("groups").select("*").order("created_at"),
-      supabase.from("contact_groups").select("*"),
-    ]);
-    setContacts((c.data as Contact[]) ?? []);
-    setBins((b.data as Bin[]) ?? []);
-    setGroups((g.data as Group[]) ?? []);
-    setMemberships((m.data as ContactGroup[]) ?? []);
-    setLoading(false);
-  }
-
-  useEffect(() => {
-    void load();
-  }, []);
-
   async function runActivitySync() {
     if (!session) return;
     setSyncBusy(true);
@@ -108,7 +80,7 @@ export default function Contacts() {
       setSyncMsg(
         `Updated ${res.emailsUpdated} email date${res.emailsUpdated === 1 ? "" : "s"}, ${res.meetingsUpdated} meeting date${res.meetingsUpdated === 1 ? "" : "s"}.`,
       );
-      await load();
+      await invalidateStore();
     } catch (e) {
       if (e instanceof ReauthError) {
         setSyncNeedsReauth(true);
@@ -201,7 +173,7 @@ export default function Contacts() {
       .update({ bin_id: newBinId || null })
       .in("id", [...selected]);
     setSelected(new Set());
-    await load();
+    await invalidateStore();
     setBulkBusy(false);
   }
 
@@ -215,7 +187,7 @@ export default function Contacts() {
     }));
     await supabase.from("contact_groups").upsert(rows, { onConflict: "contact_id,group_id" });
     setSelected(new Set());
-    await load();
+    await invalidateStore();
     setBulkBusy(false);
   }
 
@@ -224,7 +196,7 @@ export default function Contacts() {
     setBulkBusy(true);
     await supabase.from("contacts").delete().in("id", [...selected]);
     setSelected(new Set());
-    await load();
+    await invalidateStore();
     setBulkBusy(false);
   }
 
@@ -235,7 +207,7 @@ export default function Contacts() {
 
   const binById = useMemo(() => new Map(bins.map((b) => [b.id, b])), [bins]);
 
-  if (loading) return <Spinner label="Loading contacts…" />;
+  if (!loaded) return <Spinner label="Loading contacts…" />;
 
   return (
     <div>
@@ -588,18 +560,18 @@ export default function Contacts() {
           bins={bins}
           preset={csvPreset}
           onClose={() => setCsvPreset(null)}
-          onImported={() => void load()}
+          onImported={() => void invalidateStore()}
         />
       )}
       {showGoogle && (
-        <GoogleImportModal bins={bins} onClose={() => setShowGoogle(false)} onImported={() => void load()} />
+        <GoogleImportModal bins={bins} onClose={() => setShowGoogle(false)} onImported={() => void invalidateStore()} />
       )}
       {showGmailScan && (
         <GmailScanModal
           contacts={contacts}
           bins={bins}
           onClose={() => setShowGmailScan(false)}
-          onImported={() => void load()}
+          onImported={() => void invalidateStore()}
         />
       )}
       {showCalendarScan && (
@@ -607,7 +579,7 @@ export default function Contacts() {
           contacts={contacts}
           bins={bins}
           onClose={() => setShowCalendarScan(false)}
-          onImported={() => void load()}
+          onImported={() => void invalidateStore()}
         />
       )}
       {showMerge && (
@@ -615,14 +587,14 @@ export default function Contacts() {
           contacts={contacts}
           bins={bins}
           onClose={() => setShowMerge(false)}
-          onMerged={() => void load()}
+          onMerged={() => void invalidateStore()}
         />
       )}
       {showInfer && (
         <InferEmailsModal
           contacts={contacts}
           onClose={() => setShowInfer(false)}
-          onApplied={() => void load()}
+          onApplied={() => void invalidateStore()}
         />
       )}
       {showAdd && (
@@ -631,12 +603,12 @@ export default function Contacts() {
           onClose={() => setShowAdd(false)}
           onAdded={() => {
             setShowAdd(false);
-            void load();
+            void invalidateStore();
           }}
         />
       )}
       {composeFor && (
-        <ComposeModal contact={composeFor} onClose={() => setComposeFor(null)} onSent={() => void load()} />
+        <ComposeModal contact={composeFor} onClose={() => setComposeFor(null)} onSent={() => void invalidateStore()} />
       )}
     </div>
   );
