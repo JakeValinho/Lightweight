@@ -3,6 +3,7 @@ import { Inbox } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import {
   applyActivity,
+  fetchSignatures,
   markSynced,
   ReauthError,
   scanGmail,
@@ -10,6 +11,7 @@ import {
   type ScanProgress,
 } from "../lib/google-sync";
 import { guessEmailType, guessNameFromEmail, splitDisplayName } from "../lib/people";
+import { applySignature, signatureNote, type SignatureInfo } from "../lib/signature";
 import type { Bin, Contact } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { relTime } from "../lib/time";
@@ -47,7 +49,11 @@ export default function GmailScanModal({
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [binId, setBinId] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ added: number; refreshed: number } | null>(null);
+  const [result, setResult] = useState<{
+    added: number;
+    refreshed: number;
+    enriched: number;
+  } | null>(null);
 
   const existingEmails = useMemo(
     () => new Set(contacts.map((c) => c.email?.toLowerCase()).filter(Boolean) as string[]),
@@ -78,13 +84,47 @@ export default function GmailScanModal({
       const { emailsUpdated } = await applyActivity(contacts, agg, null);
       await markSynced(session.user.id, { gmail: true });
 
+      // Existing contacts missing phone/city: read their newest message and
+      // harvest the signature (fills blanks only; source noted on the contact)
+      let enriched = 0;
+      try {
+        const targets = contacts.flatMap((c) => {
+          const em = c.email?.toLowerCase();
+          const p = em ? agg.get(em) : undefined;
+          return em && p?.lastReceivedId && (!c.phone || !c.city)
+            ? [{ contact: c, email: em, messageId: p.lastReceivedId }]
+            : [];
+        });
+        const sigs = await fetchSignatures(
+          token,
+          targets.map((t) => ({ email: t.email, messageId: t.messageId })),
+          25,
+        );
+        for (const t of targets) {
+          const info = sigs.get(t.email);
+          if (!info) continue;
+          const { patch, applied } = applySignature(t.contact, info);
+          if (applied.length === 0) continue;
+          const notes = [t.contact.notes, signatureNote(applied, t.email)]
+            .filter(Boolean)
+            .join("\n");
+          await supabase
+            .from("contacts")
+            .update({ ...patch, notes })
+            .eq("id", t.contact.id);
+          enriched++;
+        }
+      } catch {
+        // signature harvest is best-effort — never blocks the scan
+      }
+
       const candidates = [...agg.values()]
         .filter((p) => !existingEmails.has(p.email))
         .sort((a, b) => b.sentTo - a.sentTo || b.lastDate.localeCompare(a.lastDate));
       setPeople(candidates);
       // Pre-check the strong signal: people YOU have written to
       setChecked(new Set(candidates.filter((p) => p.sentTo > 0).map((p) => p.email)));
-      setResult({ added: 0, refreshed: emailsUpdated });
+      setResult({ added: 0, refreshed: emailsUpdated, enriched });
       setPhase("review");
     } catch (e) {
       if (e instanceof ReauthError) setPhase("reauth");
@@ -115,28 +155,57 @@ export default function GmailScanModal({
     setPhase("importing");
     setError(null);
     try {
-      const rows = people
-        .filter((p) => checked.has(p.email))
-        .map((p) => {
-          const name = nameFor(p);
-          const type = guessEmailType(p.email);
-          return {
-            user_id: session.user.id,
-            source: "gmail",
-            bin_id: binId || null,
-            first_name: name.first,
-            last_name: name.last,
-            email: p.email,
-            email_work: type === "work" ? p.email : null,
-            email_personal: type === "personal" ? p.email : null,
-            last_email_at: p.lastDate,
-          };
-        });
+      const selected = people.filter((p) => checked.has(p.email));
+
+      // Read the newest message from each person for signature data
+      // (phone numbers, location) — best-effort, skipped if it fails.
+      let sigs = new Map<string, SignatureInfo>();
+      const token = session.provider_token;
+      if (token) {
+        try {
+          sigs = await fetchSignatures(
+            token,
+            selected.flatMap((p) =>
+              p.lastReceivedId ? [{ email: p.email, messageId: p.lastReceivedId }] : [],
+            ),
+            80,
+          );
+        } catch {
+          // signatures are a bonus — import proceeds without them
+        }
+      }
+
+      const rows = selected.map((p) => {
+        const name = nameFor(p);
+        const type = guessEmailType(p.email);
+        const row: Record<string, string | null> = {
+          user_id: session.user.id,
+          source: "gmail",
+          bin_id: binId || null,
+          first_name: name.first,
+          last_name: name.last,
+          email: p.email,
+          email_work: type === "work" ? p.email : null,
+          email_personal: type === "personal" ? p.email : null,
+          last_email_at: p.lastDate,
+        };
+        const info = sigs.get(p.email);
+        if (info) {
+          const { patch, applied } = applySignature({}, info);
+          Object.assign(row, patch);
+          if (applied.length > 0) row.notes = signatureNote(applied, p.email);
+        }
+        return row;
+      });
       for (let i = 0; i < rows.length; i += 500) {
         const { error: err } = await supabase.from("contacts").insert(rows.slice(i, i + 500));
         if (err) throw new Error(err.message);
       }
-      setResult((r) => ({ added: rows.length, refreshed: r?.refreshed ?? 0 }));
+      setResult((r) => ({
+        added: rows.length,
+        refreshed: r?.refreshed ?? 0,
+        enriched: r?.enriched ?? 0,
+      }));
       setPhase("done");
       onImported();
     } catch (e) {
@@ -159,9 +228,11 @@ export default function GmailScanModal({
       ) : phase === "setup" ? (
         <div className="space-y-5">
           <p className="text-sm text-slate-600">
-            Scans your sent mail and inbox for real conversations — automated senders and
-            Gmail's promotions/social categories are skipped. Nothing is saved until you
-            confirm the list.
+            Scans your sent mail and inbox for real conversations — automated senders,
+            relay services (craigslist replies, unsubscribe robots, FollowUpThen) and
+            Gmail's promotions/social categories are skipped. Phone numbers and locations
+            found in email signatures are filled in automatically, with the source noted
+            on the contact. Nothing is saved until you confirm the list.
           </p>
 
           <div>
@@ -225,7 +296,13 @@ export default function GmailScanModal({
             {(result?.refreshed ?? 0) > 0 && (
               <> · refreshed “last emailed” on {result?.refreshed} existing contacts</>
             )}
+            {(result?.enriched ?? 0) > 0 && (
+              <> · pulled signature phone/location onto {result?.enriched} existing contacts</>
+            )}
             .
+          </p>
+          <p className="text-xs text-slate-400">
+            Contact details found in email signatures carry a note naming the source.
           </p>
           <Button onClick={onClose}>Done</Button>
         </div>
@@ -250,9 +327,17 @@ export default function GmailScanModal({
             </button>
           </div>
 
-          {(result?.refreshed ?? 0) > 0 && (
+          {((result?.refreshed ?? 0) > 0 || (result?.enriched ?? 0) > 0) && (
             <p className="text-xs text-emerald-600">
-              Already refreshed “last emailed” on {result?.refreshed} existing contacts.
+              {(result?.refreshed ?? 0) > 0 && (
+                <>Already refreshed “last emailed” on {result?.refreshed} existing contacts. </>
+              )}
+              {(result?.enriched ?? 0) > 0 && (
+                <>
+                  Pulled phone/location from email signatures onto {result?.enriched} existing
+                  contact{result?.enriched === 1 ? "" : "s"}.
+                </>
+              )}
             </p>
           )}
 

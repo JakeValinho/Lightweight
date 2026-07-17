@@ -2,6 +2,7 @@
 // Powers: contact discovery from real conversations, and "last spoke"
 // activity sync (last email either direction, last meeting together).
 import type { Session } from "@supabase/supabase-js";
+import { extractMessageText, parseSignature, type SignatureInfo } from "./signature";
 import { supabase } from "./supabase";
 import type { Contact } from "./types";
 
@@ -75,7 +76,13 @@ export function parseAddresses(header: string | undefined): ParsedAddress[] {
 }
 
 const AUTOMATION_RE =
-  /(^|[._+-])(no-?reply|do-?not-?reply|donotreply|reply|mailer-?daemon|postmaster|bounces?|notifications?|notify|alerts?|newsletters?|news|digest|updates?|receipts?|billing|invoices?|automated|feedback|surveys?|marketing|promotions?|campaigns?|hello|support|help|info|contact|team|sales|admin|jobs|careers|recruiting|security|accounts?|service|orders?|shipping|confirm(ation)?s?|verify|verification|password|onboarding|calendar-?(notification|server))([._+-]|$)/i;
+  /(^|[._+-])(no-?reply|do-?not-?reply|donotreply|reply|mailer-?daemon|postmaster|bounces?|notifications?|notify|alerts?|newsletters?|news|digest|updates?|receipts?|billing|invoices?|automated|feedback|surveys?|marketing|promotions?|campaigns?|hello|support|help|info|contact|team|sales|admin|jobs|careers|recruiting|security|accounts?|service|orders?|shipping|confirm(ation)?s?|verify|verification|password|onboarding|calendar-?(notification|server)|unsub(scribe)?|questions?|about|staff|office|enquiries|inquiries)([._+-]|$)/i;
+
+// Whole services that only ever send relay/robot mail: craigslist reply
+// addresses live at <word>.craigslist.org (sale., reply., hous., …) on any
+// country TLD; FollowUpThen reminders come from followupthen.com / fut.io.
+const BLOCKED_DOMAIN_RE =
+  /(^|\.)craigslist\.[a-z.]{2,6}$|(^|\.)followupthen\.com$|(^|\.)fut\.io$/i;
 
 /** Heuristic: is this an automated sender rather than a person? */
 export function looksAutomated(email: string): boolean {
@@ -83,7 +90,13 @@ export function looksAutomated(email: string): boolean {
   if (!local || !domain) return true;
   if (local.length > 40) return true; // bounce hashes etc.
   if (AUTOMATION_RE.test(local)) return true;
-  if (/^(email|mail|mailer|smtp|mta|bounce|notification)\./i.test(domain)) return true;
+  if (BLOCKED_DOMAIN_RE.test(domain)) return true;
+  if (
+    /^(email|mail|mailer|smtp|mta|bounces?|notifications?|reply|replies|unsub(scribe)?|followup|lists?)\./i.test(
+      domain,
+    )
+  )
+    return true;
   return false;
 }
 
@@ -95,6 +108,9 @@ export interface GmailPerson {
   sentTo: number; // messages you sent them — the "real conversation" signal
   receivedFrom: number;
   lastDate: string; // ISO, latest message either direction
+  /** id of the newest message FROM them — used to read their signature */
+  lastReceivedId: string | null;
+  lastReceivedAt?: string; // internal: recency compare for lastReceivedId
 }
 
 export interface ScanProgress {
@@ -157,16 +173,30 @@ export async function scanGmail(
     addr: ParsedAddress,
     direction: "sent" | "received",
     dateIso: string,
+    msgId?: string,
   ) => {
     const email = addr.email;
     if (!email || email === self || looksAutomated(email)) return;
     let p = agg.get(email);
     if (!p) {
-      p = { email, name: addr.name, sentTo: 0, receivedFrom: 0, lastDate: dateIso };
+      p = {
+        email,
+        name: addr.name,
+        sentTo: 0,
+        receivedFrom: 0,
+        lastDate: dateIso,
+        lastReceivedId: null,
+      };
       agg.set(email, p);
     }
     if (direction === "sent") p.sentTo++;
-    else p.receivedFrom++;
+    else {
+      p.receivedFrom++;
+      if (msgId && (!p.lastReceivedAt || dateIso > p.lastReceivedAt)) {
+        p.lastReceivedId = msgId;
+        p.lastReceivedAt = dateIso;
+      }
+    }
     if (!p.name && addr.name) p.name = addr.name;
     if (dateIso > p.lastDate) p.lastDate = dateIso;
   };
@@ -185,7 +215,7 @@ export async function scanGmail(
       for (const a of parseAddresses(headers.get("to"))) bump(a, "sent", dateIso);
       for (const a of parseAddresses(headers.get("cc"))) bump(a, "sent", dateIso);
     } else {
-      for (const a of parseAddresses(headers.get("from"))) bump(a, "received", dateIso);
+      for (const a of parseAddresses(headers.get("from"))) bump(a, "received", dateIso, id);
     }
     done++;
     onProgress?.({ done, total });
@@ -194,6 +224,32 @@ export async function scanGmail(
   await mapLimit(sentIds, 8, (id) => fetchMeta(id, "sent"));
   await mapLimit(inboxIds, 8, (id) => fetchMeta(id, "received"));
   return agg;
+}
+
+/* ── Signature harvesting (phones + location from message bodies) ── */
+
+/**
+ * Read the newest message from each person and parse the signature block.
+ * Best-effort: individual failures are skipped, `cap` bounds the extra
+ * API calls. Returns email → parsed info for signatures that had data.
+ */
+export async function fetchSignatures(
+  token: string,
+  targets: { email: string; messageId: string }[],
+  cap = 80,
+): Promise<Map<string, SignatureInfo>> {
+  const out = new Map<string, SignatureInfo>();
+  await mapLimit(targets.slice(0, cap), 5, async (t) => {
+    try {
+      const m = await gfetch(token, `${GMAIL}/messages/${t.messageId}?format=full`);
+      const text = extractMessageText(m.payload);
+      const info = text ? parseSignature(text) : null;
+      if (info) out.set(t.email, info);
+    } catch {
+      // one unreadable message shouldn't sink the batch
+    }
+  });
+  return out;
 }
 
 /* ── Per-contact email history (live from Gmail) ────────────────── */

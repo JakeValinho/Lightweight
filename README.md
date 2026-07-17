@@ -15,8 +15,11 @@ them through your own Gmail.
   Delete mode for fast pruning, and one-click **merge** for duplicates (clean merges
   are automatic; genuinely conflicting fields ask you to pick).
 - **Gmail discovery** — scan your recent mail for *real* conversations (people you
-  wrote to; automated/newsletter/promo senders filtered out) and add them as
-  contacts in one click.
+  wrote to; automated/newsletter/promo senders, craigslist-style relay addresses
+  and role accounts like about@/staff@ filtered out) and add them as contacts in
+  one click. Phone numbers and locations found in **email signatures** are filled
+  in automatically — on new imports and on existing contacts missing them — always
+  with a note naming the source message.
 - **Email inference** — for contacts with a name + company but no email (a common
   CSV shape), **Infer emails** proposes addresses: if you already have someone at
   that company with a real email, their format is copied (jbrown@ vs jim.brown@);
@@ -160,8 +163,17 @@ npm run dev             # http://localhost:5173
 - **Gmail discovery is conservative by design.** Candidates come primarily from
   your *sent* mail — if you wrote to someone, it was a real conversation. Inbox
   senders are included too but automated addresses (no-reply, notifications,
-  newsletters, receipts…) and Gmail's promotions/social/updates categories are
-  filtered out, and nothing is saved until you confirm the list.
+  newsletters, receipts, unsubscribe/robot local parts like questions@, about@,
+  staff@…), relay-only domains (`*.craigslist.org` reply addresses, FollowUpThen)
+  and Gmail's promotions/social/updates categories are filtered out, and nothing
+  is saved until you confirm the list.
+- **Signature harvesting reads a bounded number of bodies.** During a scan, the
+  *newest message from each person* is read to parse the signature block for
+  phones and a city — capped (25 for existing-contact backfill, 80 per import),
+  fills blanks only, never overwrites, and every ingested value is logged in the
+  contact's notes as `From email signature (their@email)` so you always know the
+  source. Fax numbers, dates, and company/credential lines ("Jane Doe, MD") are
+  recognized and skipped.
 - **Activity sync is read-only and client-side.** “Sync activity” reads recent
   Gmail headers (never bodies) and Calendar events in your browser using your
   login token, then writes only two timestamps per contact: `last_email_at` and

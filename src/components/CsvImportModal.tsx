@@ -2,7 +2,14 @@ import { useRef, useState } from "react";
 import Papa from "papaparse";
 import { FileDown, Upload } from "lucide-react";
 import { supabase } from "../lib/supabase";
-import { CONTACT_FIELDS, CSV_PRESETS, guessMapping, type ColumnTarget, type CsvPreset } from "../lib/csv";
+import {
+  CONTACT_FIELDS,
+  CSV_PRESETS,
+  findHeaderRow,
+  guessMapping,
+  type ColumnTarget,
+  type CsvPreset,
+} from "../lib/csv";
 import { guessEmailType } from "../lib/people";
 import type { Bin } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
@@ -74,18 +81,34 @@ export default function CsvImportModal({
 
   function handleFile(file: File) {
     setError(null);
-    Papa.parse<Row>(file, {
-      header: true,
-      skipEmptyLines: true,
+    // Parsed without assuming row 1 is the header — LinkedIn's Connections.csv
+    // opens with a "Notes:" preamble, so the real header row is detected.
+    Papa.parse<string[]>(file, {
+      skipEmptyLines: "greedy",
       complete: (res) => {
-        const hdrs = (res.meta.fields ?? []).filter(Boolean);
+        const all = res.data.filter((r) => r.some((c) => c.trim() !== ""));
+        const headerIdx = findHeaderRow(all);
+        const headerCells = all[headerIdx] ?? [];
+        const hdrs = [...new Set(headerCells.map((h) => h.trim()).filter(Boolean))];
         if (hdrs.length === 0) {
           setError("Couldn't find a header row in that file.");
           return;
         }
+        const dataRows: Row[] = all.slice(headerIdx + 1).map((cells) => {
+          const row: Row = {};
+          headerCells.forEach((h, i) => {
+            const key = h.trim();
+            if (key && !(key in row)) row[key] = cells[i] ?? "";
+          });
+          return row;
+        });
+        if (dataRows.length === 0) {
+          setError("That file has a header row but no data rows.");
+          return;
+        }
         setHeaders(hdrs);
         setMapping(guessMapping(hdrs, preset.aliases));
-        setRows(res.data);
+        setRows(dataRows);
       },
       error: (err) => setError(err.message),
     });
@@ -252,7 +275,8 @@ export default function CsvImportModal({
               Click to choose a .csv file
             </p>
             <p className="text-xs text-slate-400">
-              First row must be headers (e.g. a LinkedIn or Google Contacts export)
+              LinkedIn, Google Contacts and Outlook exports work as-is — the header row is
+              found automatically even under preamble text.
             </p>
             <input
               ref={fileRef}

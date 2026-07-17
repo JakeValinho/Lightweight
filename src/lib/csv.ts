@@ -87,6 +87,32 @@ const HEADER_ALIASES: Record<string, ContactFieldKey> = {
   note: "notes",
 };
 
+/** How many cells in this row look like recognizable contact column names? */
+function headerScore(cells: string[]): number {
+  let score = 0;
+  for (const cell of cells) {
+    const n = cell.trim().toLowerCase();
+    if (!n) continue;
+    if (n in HEADER_ALIASES || CONTACT_FIELDS.some((f) => f.key === n)) score++;
+  }
+  return score;
+}
+
+/**
+ * Some exports put junk above the real header — LinkedIn's Connections.csv
+ * starts with a "Notes:" line and a paragraph about missing emails. Given the
+ * file's rows parsed without headers, return the index of the actual header
+ * row: the first row (within the first `scanLimit`) where at least two cells
+ * are recognizable column names. Falls back to 0 (first row) for files whose
+ * headers we don't recognize at all.
+ */
+export function findHeaderRow(rows: string[][], scanLimit = 10): number {
+  for (let i = 0; i < Math.min(rows.length, scanLimit); i++) {
+    if (headerScore(rows[i]) >= 2) return i;
+  }
+  return 0;
+}
+
 export function guessMapping(
   headers: string[],
   overrides: Record<string, ColumnTarget> = {},
@@ -151,11 +177,11 @@ export const CSV_PRESETS: Record<CsvPreset["id"], CsvPreset> = {
     source: "linkedin",
     instructions: [
       "On LinkedIn: Me → Settings & Privacy → Data privacy → Get a copy of your data.",
-      "Choose “Want something in particular?”, tick Connections, and request the archive.",
-      "LinkedIn emails you a download link (usually within ~10 minutes) — unzip it.",
-      "Upload the Connections.csv file below.",
+      "Download all of it (the full archive) — that's the export that reliably includes Connections.csv.",
+      "LinkedIn emails you a download link (minutes to a few hours) — unzip the archive.",
+      "Upload the Connections.csv file from it below.",
     ],
-    note: "LinkedIn only includes an email when that connection chose to share it — names, companies and positions come through for everyone. Re-import a fresh export any time: people you already have get their job title and company updated instead of being skipped.",
+    note: "LinkedIn only includes an email when that connection chose to share it — names, companies and positions come through for everyone. The “Notes:” disclaimer LinkedIn puts at the top of the file is handled automatically. Re-import a fresh export any time: people you already have get their job title and company updated instead of being skipped.",
     updateExisting: true,
     aliases: {
       url: "linkedin_url", // in this file the URL column is their profile link
