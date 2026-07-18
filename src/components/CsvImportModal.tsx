@@ -12,9 +12,10 @@ import {
   type CsvPreset,
 } from "../lib/csv";
 import { guessEmailType } from "../lib/people";
-import type { Bin } from "../lib/types";
+import { unionSources, type Bin } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { Button, Field, Modal, Select } from "./ui";
+import BinPicker from "./BinPicker";
 
 type Row = Record<string, string>;
 
@@ -53,6 +54,7 @@ interface ExistingContact {
   linkedin_url: string | null;
   title: string | null;
   company: string | null;
+  sources: string[] | null;
 }
 
 export default function CsvImportModal({
@@ -126,7 +128,7 @@ export default function CsvImportModal({
       // re-imports duplicate everyone past the first thousand.
       const existing = await fetchAll<ExistingContact>(
         "contacts",
-        "id, email, first_name, last_name, linkedin_url, title, company",
+        "id, email, first_name, last_name, linkedin_url, title, company, sources",
       );
       const existingEmails = new Set(
         existing.map((c) => c.email?.toLowerCase()).filter(Boolean),
@@ -161,6 +163,7 @@ export default function CsvImportModal({
         const contact: Record<string, unknown> = {
           user_id: userId,
           source: preset.source,
+          sources: [preset.source],
           bin_id: binId || null,
           custom: {} as Record<string, string>,
         };
@@ -208,6 +211,9 @@ export default function CsvImportModal({
               patch.email = email;
               seen.add(email);
             }
+            // record that this import contributed info to the record
+            const newSources = unionSources(match.sources, preset.source);
+            if (newSources.length !== (match.sources ?? []).length) patch.sources = newSources;
             if (Object.keys(patch).length > 0) toUpdate.push({ id: match.id, patch });
             else skipped++;
             continue;
@@ -367,14 +373,7 @@ export default function CsvImportModal({
           </div>
 
           <Field label="Put everyone in a bin (optional)">
-            <Select value={binId} onChange={(e) => setBinId(e.target.value)}>
-              <option value="">No bin</option>
-              {bins.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </Select>
+            <BinPicker bins={bins} value={binId} onChange={setBinId} />
           </Field>
 
           {error && <p className="text-sm text-red-600">{error}</p>}

@@ -16,8 +16,8 @@ export default function MergeModal({
   onClose: () => void;
   onMerged: () => void;
 }) {
-  const initialClusters = useMemo(() => detectClusters(contacts), [contacts]);
-  const [clusters, setClusters] = useState<MergeCluster[]>(initialClusters);
+  const detected = useMemo(() => detectClusters(contacts), [contacts]);
+  const [clusters, setClusters] = useState<MergeCluster[]>(detected.clusters);
   // resolutions[clusterIdx][conflictKey] = chosen value
   const [resolutions, setResolutions] = useState<Record<number, Record<string, string>>>({});
   const [busy, setBusy] = useState<"all" | number | null>(null);
@@ -26,8 +26,8 @@ export default function MergeModal({
 
   const binName = (id: string) => bins.find((b) => b.id === id)?.name ?? "(unknown bin)";
 
-  const clean = clusters.filter((c) => c.conflicts.length === 0);
-  const conflicted = clusters.filter((c) => c.conflicts.length > 0);
+  // heuristic (soft) matches never auto-merge — a human confirms each one
+  const clean = clusters.filter((c) => c.conflicts.length === 0 && !c.soft);
 
   function choose(clusterIdx: number, key: string, value: string) {
     setResolutions((r) => ({
@@ -64,7 +64,7 @@ export default function MergeModal({
         await executeMerge(cluster, {});
         setMergedCount((n) => n + 1);
       }
-      setClusters((cs) => cs.filter((c) => c.conflicts.length > 0));
+      setClusters((cs) => cs.filter((c) => !clean.includes(c)));
       onMerged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Merge failed");
@@ -81,17 +81,30 @@ export default function MergeModal({
           <p className="text-sm text-slate-500">
             {mergedCount > 0
               ? `All done — merged ${mergedCount} duplicate ${mergedCount === 1 ? "set" : "sets"}.`
-              : "No duplicates found (matching is by full name)."}
+              : "No duplicates found (matched by email, LinkedIn profile, name, and similar-email patterns)."}
           </p>
+          {detected.sameNameSkipped > 0 && (
+            <p className="text-xs text-slate-400">
+              {detected.sameNameSkipped} same-name pair
+              {detected.sameNameSkipped === 1 ? "" : "s"} left alone — different company,
+              LinkedIn profile, or email domain says they're different people.
+            </p>
+          )}
           <Button onClick={onClose}>Close</Button>
         </div>
       ) : (
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
-            Found {clusters.length} duplicate {clusters.length === 1 ? "set" : "sets"} (same
-            full name). Group tags, campaign spots and email history all carry over to the
-            merged contact.
+            Found {clusters.length} duplicate {clusters.length === 1 ? "set" : "sets"}. Group
+            tags, campaign spots and email history all carry over to the merged contact.
           </p>
+          {detected.sameNameSkipped > 0 && (
+            <p className="text-xs text-slate-400">
+              {detected.sameNameSkipped} same-name pair
+              {detected.sameNameSkipped === 1 ? "" : "s"} left alone — different company,
+              LinkedIn profile, or email domain says they're different people.
+            </p>
+          )}
 
           {clean.length > 0 && (
             <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2">
@@ -115,21 +128,31 @@ export default function MergeModal({
                       {cluster.duplicates.length + 1} records
                     </span>
                   </div>
-                  {cluster.conflicts.length === 0 ? (
-                    <Badge color="green">no conflicts</Badge>
-                  ) : (
-                    <Badge color="amber">
-                      {cluster.conflicts.length} conflict
-                      {cluster.conflicts.length === 1 ? "" : "s"}
-                    </Badge>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {cluster.soft && <Badge color="blue">heuristic match</Badge>}
+                    {cluster.conflicts.length === 0 ? (
+                      <Badge color="green">no conflicts</Badge>
+                    ) : (
+                      <Badge color="amber">
+                        {cluster.conflicts.length} conflict
+                        {cluster.conflicts.length === 1 ? "" : "s"}
+                      </Badge>
+                    )}
+                  </div>
                 </div>
+
+                {cluster.reasons.length > 0 && (
+                  <p className="mb-2 text-xs text-slate-400">
+                    Matched by: {cluster.reasons.join(" · ")}
+                    {cluster.soft && " — confirm before merging"}
+                  </p>
+                )}
 
                 <ul className="mb-2 space-y-1">
                   {[cluster.primary, ...cluster.duplicates].map((c) => (
                     <li key={c.id} className="text-xs text-slate-500">
                       • {c.email ?? "no email"} · {c.company ?? "no company"} · added{" "}
-                      {relTime(c.created_at)} · {c.source}
+                      {relTime(c.created_at)} · {c.sources?.length ? c.sources.join("+") : c.source}
                     </li>
                   ))}
                 </ul>

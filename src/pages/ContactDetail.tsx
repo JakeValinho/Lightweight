@@ -253,6 +253,15 @@ export default function ContactDetail() {
         }
       />
 
+      {(contact.sources?.length ?? 0) > 0 && (
+        <div className="-mt-2 mb-3 flex items-center gap-1.5 text-xs text-slate-400">
+          <span>Info from:</span>
+          {contact.sources.map((s) => (
+            <Badge key={s}>{s}</Badge>
+          ))}
+        </div>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-3">
         {/* Left column: details */}
         <div className="space-y-4 lg:col-span-2">

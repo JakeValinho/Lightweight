@@ -12,8 +12,15 @@ them through your own Gmail.
   (company, title, city, work/personal emails and phones, …) plus unlimited
   **custom categories**; sort and filter by company, city, bin, or group so you
   can see where your network is.
-  Delete mode for fast pruning, and one-click **merge** for duplicates (clean merges
-  are automatic; genuinely conflicting fields ask you to pick).
+  Delete mode for fast pruning (shift-click selects ranges like a spreadsheet), and
+  one-click **merge** for duplicates. Merge weighs identity evidence: same email or
+  LinkedIn profile always links records; same *name* links only when nothing
+  contradicts it (two Jim Browns at different companies, with different LinkedIn
+  profiles or corporate email domains, are recognized as different people and left
+  alone); similar emails at one domain (jbrown@ ≈ jim.brown@) and nameless records
+  whose LinkedIn URL spells a matching name are flagged as *heuristic* matches —
+  shown with their evidence, excluded from auto-merge, confirmed one by one. Clean
+  merges are automatic; genuinely conflicting fields ask you to pick.
 - **Gmail discovery** — scan your recent mail for *real* conversations (people you
   wrote to; automated/newsletter/promo senders, craigslist-style relay addresses
   and role accounts like about@/staff@ filtered out) and add them as contacts in
@@ -33,9 +40,21 @@ them through your own Gmail.
 - **“Last spoke” tracking** — syncs Gmail (last email either direction) and Google
   Calendar (last meeting you both attended) per contact, so every contact shows how
   long it's been — and the list sorts by it, longest-quiet first.
-- **Bins** — mutually exclusive buckets with an *anchor attribute*
-  (e.g. “People in Vancouver”, anchored on *Vancouver*). A contact lives in exactly one bin.
-- **Groups** — free-form, non-exclusive tags inside a bin (Analysts, Associates, VPs…).
+- **Bins** — mutually exclusive buckets anchored on a concrete field + value
+  (e.g. “People in Vancouver” = *city: Vancouver*). Creating a bin shows how many
+  contacts match the anchor and can **auto-assign** them (unbinned by default,
+  optionally stealing from other bins); the wand button on a bin card re-applies
+  the anchor later to claim newly imported people. An **Add people** button on
+  each bin card searches all contacts and files them in (optionally tagging a
+  group at the same time). A contact lives in exactly one bin.
+- **Groups** — free-form, non-exclusive tags **inside a bin** (Analysts,
+  Associates, VPs…). A contact can only carry a group tag while they're in that
+  group's bin — enforced by the database; adding someone to a group moves them
+  into its bin, and moving bins drops the old bin's tags automatically.
+- **Source trail** — every contact records where its info came from
+  (`csv`, `linkedin`, `gmail`, `google`, `calendar`, `manual`…). Imports seed it,
+  enrichment (signature harvest, LinkedIn updates, re-imports) appends to it,
+  merges union it, and the contact page shows the full trail.
 - **Drip campaigns with mail-merge** — email a set of people one at a time, spaced
   N days apart (10 people at one company probably sit next to each other — don’t
   blast them the same morning). Templates take contact fields (`[first_name]`,

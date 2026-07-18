@@ -55,7 +55,7 @@ async function sb(method, path, body, prefer = "return=minimal") {
 }
 
 const CONTACT_COLUMNS =
-  "id,first_name,last_name,email,title,company,city,linkedin_url,notes," +
+  "id,first_name,last_name,email,title,company,city,linkedin_url,notes,sources," +
   "last_contacted_at,last_email_at,last_meeting_at";
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -92,13 +92,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           return { ok: true, data };
         }
         case "contacts.update": {
-          await sb("PATCH", `contacts?id=eq.${encodeURIComponent(msg.id)}`, msg.patch);
+          // every LinkedIn-fed update records "linkedin" in the sources trail
+          const patch = { ...msg.patch };
+          try {
+            const cur = await sb(
+              "GET",
+              `contacts?id=eq.${encodeURIComponent(msg.id)}&select=sources`,
+            );
+            const existing = Array.isArray(cur?.[0]?.sources) ? cur[0].sources : [];
+            if (!existing.includes("linkedin")) patch.sources = [...existing, "linkedin"];
+          } catch (_) {
+            // couldn't read current sources — update the fields, skip the trail
+          }
+          await sb("PATCH", `contacts?id=eq.${encodeURIComponent(msg.id)}`, patch);
           return { ok: true };
         }
         case "contacts.insert": {
           const session = await ensureSession();
           if (!session.user?.id) throw new Error("not_connected");
-          await sb("POST", "contacts", { ...msg.row, user_id: session.user.id });
+          const row = { ...msg.row, user_id: session.user.id };
+          if (!row.sources) row.sources = [row.source ?? "linkedin"];
+          await sb("POST", "contacts", row);
           return { ok: true };
         }
         case "fielddefs.ensure": {

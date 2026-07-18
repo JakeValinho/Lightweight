@@ -12,10 +12,11 @@ import {
 } from "../lib/google-sync";
 import { guessEmailType, guessNameFromEmail, splitDisplayName } from "../lib/people";
 import { applySignature, signatureNote, type SignatureInfo } from "../lib/signature";
-import type { Bin, Contact } from "../lib/types";
+import { unionSources, type Bin, type Contact } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { relTime } from "../lib/time";
 import { Badge, Button, Field, Modal, Select, Spinner } from "./ui";
+import BinPicker from "./BinPicker";
 
 // Slider stops — caps scale up with the window so deep scans stay bounded.
 const RANGES = [
@@ -110,7 +111,7 @@ export default function GmailScanModal({
             .join("\n");
           await supabase
             .from("contacts")
-            .update({ ...patch, notes })
+            .update({ ...patch, notes, sources: unionSources(t.contact.sources, "gmail") })
             .eq("id", t.contact.id);
           enriched++;
         }
@@ -178,9 +179,10 @@ export default function GmailScanModal({
       const rows = selected.map((p) => {
         const name = nameFor(p);
         const type = guessEmailType(p.email);
-        const row: Record<string, string | null> = {
+        const row: Record<string, unknown> = {
           user_id: session.user.id,
           source: "gmail",
+          sources: ["gmail"],
           bin_id: binId || null,
           first_name: name.first,
           last_name: name.last,
@@ -396,14 +398,7 @@ export default function GmailScanModal({
               </div>
 
               <Field label="Put new contacts in a bin (optional)">
-                <Select value={binId} onChange={(e) => setBinId(e.target.value)}>
-                  <option value="">No bin</option>
-                  {bins.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </Select>
+                <BinPicker bins={bins} value={binId} onChange={setBinId} />
               </Field>
             </>
           )}

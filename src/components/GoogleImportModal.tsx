@@ -5,6 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 import { guessEmailType, guessNameFromEmail } from "../lib/people";
 import type { Bin } from "../lib/types";
 import { Button, Field, Modal, Select } from "./ui";
+import BinPicker from "./BinPicker";
 
 interface Person {
   names?: { givenName?: string; familyName?: string }[];
@@ -128,6 +129,7 @@ export default function GoogleImportModal({
         toInsert.push({
           user_id: userId,
           source: "google",
+          sources: ["google"],
           bin_id: binId || null,
           first_name: firstName,
           last_name: lastName,
@@ -186,14 +188,7 @@ export default function GoogleImportModal({
             phone). Existing emails are skipped, so it's safe to run again later.
           </p>
           <Field label="Put everyone in a bin (optional)">
-            <Select value={binId} onChange={(e) => setBinId(e.target.value)}>
-              <option value="">No bin</option>
-              {bins.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </Select>
+            <BinPicker bins={bins} value={binId} onChange={setBinId} />
           </Field>
           {error && <p className="text-sm text-red-600">{error}</p>}
           <div className="flex justify-end gap-2">

@@ -12,6 +12,7 @@ import type { Bin, Contact } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { relTime } from "../lib/time";
 import { Badge, Button, Field, Modal, Select, Spinner } from "./ui";
+import BinPicker from "./BinPicker";
 
 const RANGES = [
   { label: "Past 3 months", months: 3 },
@@ -99,6 +100,7 @@ export default function CalendarScanModal({
           return {
             user_id: session.user.id,
             source: "calendar",
+            sources: ["calendar"],
             bin_id: binId || null,
             first_name: name.first,
             last_name: name.last,
@@ -261,14 +263,7 @@ export default function CalendarScanModal({
               </div>
 
               <Field label="Put new contacts in a bin (optional)">
-                <Select value={binId} onChange={(e) => setBinId(e.target.value)}>
-                  <option value="">No bin</option>
-                  {bins.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </Select>
+                <BinPicker bins={bins} value={binId} onChange={setBinId} />
               </Field>
             </>
           )}

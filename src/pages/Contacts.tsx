@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowUpDown,
@@ -157,10 +157,27 @@ export default function Contacts() {
     }
   }
 
-  function toggleSelect(id: string) {
+  // spreadsheet-style selection: shift+click extends from the last click
+  const lastClickIdx = useRef<number | null>(null);
+  useEffect(() => {
+    lastClickIdx.current = null; // list changed — old row index means nothing
+  }, [filtered]);
+
+  function selectWithRange(index: number, id: string, shift: boolean) {
     const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    const willSelect = !next.has(id);
+    if (shift && lastClickIdx.current !== null) {
+      const lo = Math.min(lastClickIdx.current, index);
+      const hi = Math.max(lastClickIdx.current, index);
+      for (let i = lo; i <= hi; i++) {
+        const cid = filtered[i]?.id;
+        if (!cid) continue;
+        if (willSelect) next.add(cid);
+        else next.delete(cid);
+      }
+    } else if (willSelect) next.add(id);
+    else next.delete(id);
+    lastClickIdx.current = index;
     setSelected(next);
   }
 
@@ -179,13 +196,34 @@ export default function Contacts() {
 
   async function bulkAddToGroup(gid: string) {
     if (!gid || !session) return;
+    const group = groups.find((g) => g.id === gid);
+    if (!group) return;
     setBulkBusy(true);
-    const rows = [...selected].map((cid) => ({
+    const ids = [...selected];
+    // groups only exist inside their bin — move everyone there first
+    // (the DB rejects cross-bin tags; moving bins drops old-bin tags)
+    const toMove = ids.filter(
+      (cid) => contacts.find((c) => c.id === cid)?.bin_id !== group.bin_id,
+    );
+    for (let i = 0; i < toMove.length; i += 200) {
+      await supabase
+        .from("contacts")
+        .update({ bin_id: group.bin_id })
+        .in("id", toMove.slice(i, i + 200));
+    }
+    const rows = ids.map((cid) => ({
       contact_id: cid,
       group_id: gid,
       user_id: session.user.id,
     }));
-    await supabase.from("contact_groups").upsert(rows, { onConflict: "contact_id,group_id" });
+    for (let i = 0; i < rows.length; i += 500) {
+      await supabase
+        .from("contact_groups")
+        .upsert(rows.slice(i, i + 500), {
+          onConflict: "contact_id,group_id",
+          ignoreDuplicates: true,
+        });
+    }
     setSelected(new Set());
     await invalidateStore();
     setBulkBusy(false);
@@ -415,9 +453,13 @@ export default function Contacts() {
             {groups.map((g) => (
               <option key={g.id} value={g.id}>
                 {g.name}
+                {binById.get(g.bin_id) ? ` — ${binById.get(g.bin_id)!.name}` : ""}
               </option>
             ))}
           </Select>
+          <span className="text-xs text-blue-700/60">
+            Group tags live inside their bin — adding to a group moves people into that bin.
+          </span>
           <Button variant="danger" onClick={() => void bulkDelete()} busy={bulkBusy}>
             Delete
           </Button>
@@ -448,9 +490,10 @@ export default function Contacts() {
           <table className="w-full text-sm">
             <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="w-8 px-3 py-2.5">
+                <th className="w-10 px-3 py-2.5">
                   <input
                     type="checkbox"
+                    className="h-[18px] w-[18px] cursor-pointer align-middle accent-blue-600"
                     checked={allVisibleSelected}
                     onChange={() =>
                       setSelected(
@@ -489,7 +532,7 @@ export default function Contacts() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((c) => (
+              {filtered.map((c, idx) => (
                 <tr
                   key={c.id}
                   className={`cursor-pointer transition-colors ${
@@ -501,16 +544,31 @@ export default function Contacts() {
                         ? "hover:bg-red-50/60"
                         : "hover:bg-blue-50/50"
                   }`}
-                  onClick={() =>
-                    deleteMode ? toggleSelect(c.id) : navigate(`/contacts/${c.id}`)
+                  onMouseDown={(e) => {
+                    if (e.shiftKey) e.preventDefault(); // no text-select on shift-click
+                  }}
+                  onClick={(e) =>
+                    deleteMode
+                      ? selectWithRange(idx, c.id, e.shiftKey)
+                      : navigate(`/contacts/${c.id}`)
                   }
                 >
-                  <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="checkbox"
-                      checked={selected.has(c.id)}
-                      onChange={() => toggleSelect(c.id)}
-                    />
+                  {/* whole cell is the click target — much easier to hit */}
+                  <td
+                    className="w-10 cursor-pointer px-2 py-1"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectWithRange(idx, c.id, e.shiftKey);
+                    }}
+                  >
+                    <div className="flex items-center justify-center p-1.5">
+                      <input
+                        type="checkbox"
+                        readOnly
+                        checked={selected.has(c.id)}
+                        className="pointer-events-none h-[18px] w-[18px] accent-blue-600"
+                      />
+                    </div>
                   </td>
                   <td className="px-3 py-2">
                     <div className="font-medium text-slate-800">{contactName(c)}</div>
@@ -661,6 +719,7 @@ function AddContactModal({
       city: form.city || null,
       bin_id: form.bin_id || null,
       source: "manual",
+      sources: ["manual"],
     });
     setBusy(false);
     if (err) setError(err.message);

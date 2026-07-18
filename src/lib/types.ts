@@ -15,11 +15,14 @@ export interface Profile {
   updated_at: string;
 }
 
+export type AnchorField = "city" | "company" | "country" | "title";
+
 export interface Bin {
   id: string;
   user_id: string;
   name: string;
-  anchor: string | null;
+  anchor: string | null; // the anchor VALUE (e.g. "Vancouver")
+  anchor_field: AnchorField | null; // which contact field it matches
   description: string | null;
   created_at: string;
 }
@@ -63,6 +66,8 @@ export interface Contact {
   website: string | null;
   notes: string | null;
   source: ContactSource;
+  /** every origin that contributed info: ["csv","linkedin","gmail",…] */
+  sources: string[];
   custom: Record<string, string>;
   last_contacted_at: string | null;
   last_email_at: string | null;
@@ -193,4 +198,12 @@ export interface CityLocation {
 export function contactName(c: Pick<Contact, "first_name" | "last_name" | "email">): string {
   const name = [c.first_name, c.last_name].filter(Boolean).join(" ");
   return name || c.email || "(no name)";
+}
+
+/** Union of a contact's recorded sources plus any new ones, order-preserving. */
+export function unionSources(
+  existing: string[] | null | undefined,
+  ...add: (string | null | undefined)[]
+): string[] {
+  return [...new Set([...(existing ?? []), ...add.filter(Boolean)] as string[])];
 }
